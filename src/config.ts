@@ -26,6 +26,12 @@ export interface AgenticWalletConfig {
    */
   avgBaseUrl?: string
   /**
+   * The optional AVG pin for prove_identity: AVG_BASE_URL, else OID4VP_BASE_URL, only when the operator set one (never the
+   * network default). Set: prove_identity accepts only proof requests naming this AVG, and still checks the service's registry
+   * card. Unset: the AVG the proof request names, accepted only when it is the AVG on the service's registry card.
+   */
+  verifierPin?: string
+  /**
    * Zetrix Registry base URL (REGISTRY_BASE_URL), read by search_registry and get_registry_entry. Defaults by network:
    * testnet https://agent-registry.myegdev2.com, mainnet https://agent-registry.zetrix.com.
    */
@@ -700,6 +706,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AgenticWalletConfig {
     walletBeUrl: stripTrailingSlash(opt('WALLET_BE_URL') ?? deriveWalletBeUrl(network)),
     oid4vpBaseUrl: resolvedAvgBaseUrl ?? (oid4vpBaseUrlOverride === undefined ? undefined : stripTrailingSlash(oid4vpBaseUrlOverride)),
     avgBaseUrl: resolvedAvgBaseUrl,
+    ...(avgBaseUrl || oid4vpBaseUrlOverride ? { verifierPin: stripTrailingSlash((avgBaseUrl || oid4vpBaseUrlOverride) as string) } : {}),
     registryBaseUrl: stripTrailingSlash(registryBaseUrl ?? deriveRegistryBaseUrl(network)),
     mbiBaseUrl: stripTrailingSlash(opt('MBI_BASE_URL') ?? deriveMbiBaseUrl(network)),
     network,

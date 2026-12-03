@@ -268,8 +268,8 @@ export class PolicyWriteClient {
    * Phase 2. The payment header is built by the wallet's own payment path — this client never signs anything. `route`
    * is the paid route being paid for; it defaults to the create.
    *
-   * `ownerHsmPassword` is the owner proof ms-zetrix checks here once paidWrite.requireOwnerProof is on
-   *: without it, a payment the owner signed for another x402 resource at the same price could be replayed onto
+   * `ownerHsmPassword` is the owner proof ms-zetrix checks here once paidWrite.requireOwnerProof is on:
+   * without it, a payment the owner signed for another x402 resource at the same price could be replayed onto
    * this write with attributes the replayer chose. A password that is sent is always checked, whether the server requires
    * one or not, so sending it is safe against a server that does not. It rides on THIS request and nowhere else it is not
    * wanted: phase 1 refuses a credential (POLICY_OWNER_PROOF_NOT_AT_PRECHECK), so `precheck` and `precheckUpdate` never

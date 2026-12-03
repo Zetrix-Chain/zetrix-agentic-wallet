@@ -4,6 +4,7 @@
  * presentation.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
+import { fakeRegistry } from './helpers/fake-registry.js'
 import { MbiClient, MbiError } from '../clients/mbi-client'
 import {
   createCredentialStatusChecker,
@@ -223,10 +224,12 @@ function toolDeps(over: Record<string, unknown> = {}) {
       config: { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:testnet' },
       makeWallet: vi.fn().mockReturnValue(wallet) as never,
       payer: vi.fn(),
-      avgPresentation: {
-        preview: vi.fn().mockResolvedValue({ credentialQuery: { credentials: [{ id: 'tpl', claims: [{ path: ['ownerVerified'] }] }] }, serviceName: 'Test service', state: 'st' }),
+      avgPresentationFor: vi.fn(() => ({
+        preview: vi.fn().mockResolvedValue({ credentialQuery: { credentials: [{ id: 'tpl', claims: [{ path: ['ownerVerified'] }] }] }, serviceName: 'Test service', serviceDid: 'did:zid:test-service', state: 'st' }),
         abort: vi.fn().mockResolvedValue(true),
-      },
+      })),
+      // The service's registry card names the AVG the test proof requests name.
+      registry: fakeRegistry({ 'did:zid:test-service': { name: 'Test service', avgUrl: 'https://avg.test' } }).dep(),
       subscribeDeps: {} as never,
       createAccount: vi.fn(),
       saveAccount: vi.fn(),
@@ -245,7 +248,7 @@ describe('prove_identity', () => {
   const AVG = 'https://avg.test'
   const VERIFIED_TPL = 'tpl-verified'
   const BASIC_TPL = 'tpl-basic'
-  const config = { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:testnet', oid4vpBaseUrl: AVG, aiBirthcertVerifiedTemplateId: VERIFIED_TPL }
+  const config = { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:testnet', verifierPin: AVG, aiBirthcertVerifiedTemplateId: VERIFIED_TPL }
   const verifiedVc = { id: 'did:zid:vc-1', validUntil: '2099-01-01T00:00:00Z', credentialSubject: { id: 'did:zid:h', verifiedAiBirthcert: { agentName: 'a', ownerVerified: 'true' } } }
   const basicVc = { id: 'did:zid:vc-basic', validUntil: '2099-01-01T00:00:00Z', credentialSubject: { id: 'did:zid:h', aiBirthcert: { agentName: 'a' } } }
   const header = (uri = `${AVG}/v1/presentation/req-1`) =>
@@ -262,7 +265,7 @@ describe('prove_identity', () => {
   it('picks the Verified credential when Basic and Verified are both cached', async () => {
     const { deps } = setup({ cache: cacheOf(entry(BASIC_TPL, basicVc), entry(VERIFIED_TPL, verifiedVc)) })
     const out = await createTools(deps as never).prove_identity({ proofRequest: header() })
-    expect(deps.makeWallet).toHaveBeenCalledWith(expect.objectContaining({ vc: verifiedVc }))
+    expect(deps.makeWallet).toHaveBeenCalledWith(expect.objectContaining({ vc: verifiedVc }), AVG)
     expect(out).toEqual({ proofResponseHeader: 'HDR', verified: true, presentationId: 'req-1' })
   })
 

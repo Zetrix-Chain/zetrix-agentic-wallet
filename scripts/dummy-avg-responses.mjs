@@ -19,10 +19,10 @@ export function buildQuery(templateId, claims = DUMMY_CLAIMS) {
 }
 
 /** `GET /v1/presentation/{id}` */
-export function presentationDefinition({ baseUrl, presentationId, nonce, templateId, state = 'state-1', service = { name: 'dummy', did: 'did:zid:dummy-service' } }) {
+export function presentationDefinition({ baseUrl, presentationId, nonce, templateId, state = 'state-1', service = { name: 'dummy', did: 'did:zid:dummy-service' }, claims = DUMMY_CLAIMS }) {
   return okCompat({
     presentation_id: presentationId,
-    credential_query: buildQuery(templateId),
+    credential_query: buildQuery(templateId, claims),
     nonce,
     response_uri: `${baseUrl}/v1/presentation/submit`,
     response_mode: 'direct_post',

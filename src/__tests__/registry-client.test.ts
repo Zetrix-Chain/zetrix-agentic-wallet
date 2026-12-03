@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
+import { endlessStream } from './helpers/endless-stream.js'
 import {
   checkSearchInput,
   readRegistryEntry,
@@ -15,7 +16,7 @@ function reply(status: number, body: unknown, headers: Record<string, string> = 
     ok: status >= 200 && status < 300,
     status,
     headers: { get: (n: string) => headers[n.toLowerCase()] ?? null },
-    text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
+    body: new Response(typeof body === 'string' ? body : JSON.stringify(body)).body,
   })
 }
 
@@ -182,6 +183,17 @@ describe('searchRegistry', () => {
       const read = await searchRegistry(BASE, () => reply(status, body), { keyword: 'parcel', limit: 10 })
       expect(read).toMatchObject({ available: false, cause })
     }
+  })
+
+  // Found in review: the size limit was checked only after the whole reply was buffered.
+  it('stops reading an endless reply with no content-length just past the size limit, cancels it, and reports a bad reply', async () => {
+    const { stream, state } = endlessStream(64 * 1024)
+    const get: HttpGet = () => Promise.resolve(new Response(stream, { status: 200 }))
+    const read = await searchRegistry(BASE, get, { keyword: 'parcel', limit: 10 })
+    expect(read).toMatchObject({ available: false, cause: 'bad_reply' })
+    // The limit is 1 MiB: sixteen 64 KiB chunks, the seventeenth passes it.
+    expect(state.pulled).toBeLessThanOrEqual(18)
+    expect(state.cancelled).toBe(true)
   })
 
   it('reports a 400 from the registry as a rejected query, not as unavailable', async () => {

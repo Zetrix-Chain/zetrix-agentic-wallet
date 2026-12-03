@@ -13,6 +13,8 @@ export interface FakeAvgOptions {
   templateId: string
   /** The verbatim HMAC-signed payload string; defaults to a VERIFIED result for `presentationId`. */
   signedResult?: string
+  /** The claim names the request asks for under `verifiedAgentCert`; defaults to the dummy gateway's own. */
+  claims?: string[]
 }
 
 export function fakeAvgSignedResult(presentationId: string): string {
@@ -32,7 +34,7 @@ export function fakeAvgFetch(opts: FakeAvgOptions): { fetch: typeof fetch; calls
     calls.push(url)
 
     if (method === 'GET' && url === `${base}/v1/presentation/${encodeURIComponent(opts.presentationId)}`) {
-      return json(presentationDefinition({ baseUrl: base, presentationId: opts.presentationId, nonce: opts.nonce, templateId: opts.templateId }))
+      return json(presentationDefinition({ baseUrl: base, presentationId: opts.presentationId, nonce: opts.nonce, templateId: opts.templateId, claims: opts.claims }))
     }
 
     if (method === 'POST' && url === `${base}/v1/presentation/submit`) {

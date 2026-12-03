@@ -8,6 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > Entries for 0.5.0 and earlier were reconstructed from commit history when this file was
 > introduced in 0.6.0, so they summarise each release rather than being exhaustive.
 
+## [1.0.1] — 3 December 2026
+
+### Changed
+
+- **`prove_identity` presents only to the verification gateway on the requesting service's Zetrix Registry card.** The gateway is taken from the proof request and accepted only when the service's registry card (`zetrix.avg.endpoint`) names that same gateway; otherwise nothing is presented and the call fails with `UNTRUSTED_VERIFIER`, or `REGISTRY_UNAVAILABLE` when the registry cannot be read. The registry is never taken from a proof request. Setting `AVG_BASE_URL` (or `OID4VP_BASE_URL`) pins the wallet to one gateway, and the registry check still applies. The consent question names the service as its registry card does. Replies from the gateway and the registry are read with a size limit that holds while they are read.
+- **`prove_identity` never reveals every claim when the request names none.** A proof request whose query names no claims (no credentials, empty claims, or claims the credential does not hold) is now answered with the credential's default claims (agent name, evidence provider and owner-verified flag; mainnet keeps its own names), shared without asking, instead of an empty reveal list, which MBI reads as "reveal all". An empty `revealAttribute` counts as not passed. A credential with no default claims is refused with `NO_DEFAULT_CLAIMS`. A request that names claims is answered as before. The MBI presentation adapter itself now refuses an empty reveal list, so no caller can reach "reveal all" by leaving the list unset, and the Basic credential's default claim is also shared without asking.
+- **An expired Verified AI Birthcert is no longer replaced without asking.** `request_ai_birthcert_verification` and `subscribe_and_issue` stop with nothing paid and name the expired credential; it is replaced only with `forceReissue: true` plus `confirmReplaceExistingVc` set to its exact id, as for a valid one. A replacement is quoted and requested as a replacement.
+- **`ownerType`, `ownerVerified` and `evidenceAssuranceLevel` can no longer be passed to `request_ai_birthcert_verification`.** The credential service sets them when it issues; a call that passes any of them is refused before anything is quoted or paid. A raw Verified template id is treated like the Verified name, compared without regard to case or surrounding spaces.
+- **Every tool refuses an input it does not declare,** before any network call, signature or payment. Unknown fields used to be dropped silently, so `pay_and_fetch` called with `dryRun: true` (it has none) paid at once. Every tool schema now says `additionalProperties: false`. Nested free-form maps, such as an issuance's `attributes`, stay open.
+
+### Added
+
+- **`prove_identity` asks about every owner claim in plain words, and never reveals the ID number without its type.** The consent question names each Verified Agent Cert claim in words (for example "your phone number", "your date of birth", "your country of origin") instead of its field name. When the reveal list holds `ownerId`, `ownerIdType` is revealed with it and the owner is asked about the two as one item; a credential with no `ownerIdType` is refused with `OWNER_ID_TYPE_MISSING` and nothing is presented. A bare `ownerId` passed in `revealAttribute` is read as the credential's own `ownerId` and paired the same way. `create_verification_qr` applies the same rule to the attributes it is asked to reveal: naming `ownerId` also reveals `ownerIdType`, and a credential without it returns `created: false` with a reason starting `OWNER_ID_TYPE_MISSING`. The set shared without asking is unchanged.
+- **On mainnet, a request for the owner's ID number is refused for now.** The mainnet Verified AI Birthcert has `ownerId` but no `ownerIdType`, so any `prove_identity` request that would reveal the ID number (including a reveal-all request), and any `create_verification_qr` that names it, fails with `OWNER_ID_TYPE_MISSING` until mainnet issues a credential with the ID type. The refusal says so in those words on mainnet.
+
+### Fixed
+
+- **`pay_and_fetch` reports what it paid in whole tokens.** `amountPaidHuman` is filled after every payment ("0.0001 JMYR"); when the token's decimals cannot be read the raw amount is labelled as base units instead of shown bare.
+- **A missing or non-string name input is refused with a clear message instead of a crash.** A tool that reads a template or credential name now says which input is wrong and what it accepts, before anything is fetched, priced or paid.
+- **`npm test` runs the test typecheck first** (`pretest`), so a type error in a test fails the run.
+
 ## [1.0.0] — 30 November 2026
 
 ### Changed

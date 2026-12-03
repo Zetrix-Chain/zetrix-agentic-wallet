@@ -155,6 +155,19 @@ describe('AVG_BASE_URL', () => {
     expect(c.oid4vpBaseUrl).toBe('https://verifier.custom.com/api')
     expect(c.avgBaseUrl).toBeUndefined()
   })
+
+  // prove_identity takes the AVG from the proof request and checks it against the registry card. An AVG the operator set
+  // is a pin (only that AVG is accepted, the registry check still applies); the network default never is.
+  it('is a pin only when the operator set AVG_BASE_URL or OID4VP_BASE_URL, never the network default', () => {
+    expect('verifierPin' in loadConfig(base)).toBe(false)
+    expect(loadConfig({ ...base, AVG_BASE_URL: 'https://avg.example/api/' }).verifierPin).toBe('https://avg.example/api')
+    expect(loadConfig({ ...base, OID4VP_BASE_URL: 'https://verifier.custom.com/api/' }).verifierPin).toBe('https://verifier.custom.com/api')
+    const w = warn()
+    expect(loadConfig({ ...base, OID4VP_BASE_URL: 'https://old.example', AVG_BASE_URL: 'https://avg.example' }).verifierPin).toBe('https://avg.example')
+    // An AVG_BASE_URL that is ignored as unsafe pins nothing.
+    expect('verifierPin' in loadConfig({ ...base, AVG_BASE_URL: 'http://avg.example' })).toBe(false)
+    w.mockRestore()
+  })
 })
 
 describe('POLICY_WRITE_URL', () => {

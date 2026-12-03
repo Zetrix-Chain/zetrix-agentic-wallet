@@ -178,13 +178,13 @@ describe('pay_and_fetch (createPayer)', () => {
   const paymentRequired = () => ({ status: 402, text: async () => '', json: async () => ({ accepts: [ACCEPT] }) })
   const payerWith = (pay: (a: unknown) => Promise<string>) => {
     const fetchFn = vi.fn().mockResolvedValue(paymentRequired())
-    const resolveSymbol = vi.fn().mockResolvedValue('JMYR')
-    return { fetchFn, resolveSymbol, payer: createPayer({ pay: pay as never, resolveSymbol, fetchFn: fetchFn as never }) }
+    const resolveAsset = vi.fn().mockResolvedValue({ symbol: 'JMYR', decimals: 6, decimalsReadable: true })
+    return { fetchFn, resolveAsset, payer: createPayer({ pay: pay as never, resolveAsset, fetchFn: fetchFn as never }) }
   }
 
   it('a denial is a RESULT: nothing paid, no retry request, flagged as a decision', async () => {
     const e = await DENIED()
-    const { payer, fetchFn, resolveSymbol } = payerWith(async () => { throw e })
+    const { payer, fetchFn, resolveAsset } = payerWith(async () => { throw e })
     const out = await payer({ url: 'https://x.test/data' })
     expect(out).toMatchObject({ status: 402, body: '', paymentMade: false, amountPaid: '', asset: '', policyDenied: true })
     expect(out.policyCheckUnavailable).toBeUndefined()
@@ -194,7 +194,7 @@ describe('pay_and_fetch (createPayer)', () => {
     expect(out.reason).toMatch(/retrying will not help/)
     // One request only: the unpaid one. A retry carrying x-payment would mean money was presented.
     expect(fetchFn).toHaveBeenCalledTimes(1)
-    expect(resolveSymbol).not.toHaveBeenCalled()
+    expect(resolveAsset).not.toHaveBeenCalled()
   })
 
   it('an unavailable check is a RESULT, flagged transient', async () => {
@@ -232,23 +232,23 @@ describe('pay_and_fetch (createPayer)', () => {
       .fn()
       .mockResolvedValueOnce(paymentRequired())
       .mockResolvedValueOnce({ status: 200, text: async () => 'data' })
-    const payer = createPayer({ pay: async () => 'HDR', resolveSymbol: async () => 'JMYR', fetchFn: fetchFn as never })
+    const payer = createPayer({ pay: async () => 'HDR', resolveAsset: async () => ({ symbol: 'JMYR', decimals: 6, decimalsReadable: true }), fetchFn: fetchFn as never })
     const out = await payer({ url: 'https://x.test/data' })
-    expect(out).toEqual({ status: 200, body: 'data', paymentMade: true, amountPaid: '1000', amountPaidHuman: '', asset: 'JMYR' })
+    expect(out).toEqual({ status: 200, body: 'data', paymentMade: true, amountPaid: '1000', amountPaidHuman: '0.001 JMYR', asset: 'JMYR' })
     expect(fetchFn.mock.calls[1][1].headers['x-payment']).toBe('HDR')
   })
 
   it('a response that is not a 402 is passed through untouched', async () => {
     const fetchFn = vi.fn().mockResolvedValue({ status: 200, text: async () => 'free' })
     const pay = vi.fn()
-    const out = await createPayer({ pay, resolveSymbol: async () => '', fetchFn: fetchFn as never })({ url: 'https://x.test/free' })
+    const out = await createPayer({ pay, resolveAsset: async () => ({ symbol: '', decimals: 0, decimalsReadable: false }), fetchFn: fetchFn as never })({ url: 'https://x.test/free' })
     expect(out).toEqual({ status: 200, body: 'free', paymentMade: false, amountPaid: '', amountPaidHuman: '', asset: '' })
     expect(pay).not.toHaveBeenCalled()
   })
 
   it('a 402 with no accepts still throws', async () => {
     const fetchFn = vi.fn().mockResolvedValue({ status: 402, text: async () => '', json: async () => ({}) })
-    await expect(createPayer({ pay: vi.fn(), resolveSymbol: async () => '', fetchFn: fetchFn as never })({ url: 'https://x.test' })).rejects.toThrow(/no accepts/)
+    await expect(createPayer({ pay: vi.fn(), resolveAsset: async () => ({ symbol: '', decimals: 0, decimalsReadable: false }), fetchFn: fetchFn as never })({ url: 'https://x.test' })).rejects.toThrow(/no accepts/)
   })
 })
 

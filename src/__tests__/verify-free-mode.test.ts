@@ -140,12 +140,12 @@ describe('the dry run (credential_preflight) asks SSIVC\'s quote', () => {
   it('never sends the user\'s name or details when it has to probe with a session request', async () => {
     for (const start of [CREATED, CHARGING]) {
       const { deps, startSession } = makeDeps({ noQuoteRoute: true, start: start as never })
-      await run(deps, { agentName: 'Procurement Assistant', agentPurpose: 'buying', ownerType: 'person', dryRun: true })
+      await run(deps, { agentName: 'Procurement Assistant', agentPurpose: 'buying', dryRun: true })
 
       const body = (startSession.mock.calls as unknown as Array<[Record<string, string>]>)[0][0]
       expect(body.agentName).toMatch(/^price-check-/)
       expect(body.id).toBe(body.agentName)
-      expect(JSON.stringify(body)).not.toMatch(/Procurement Assistant|buying|person/)
+      expect(JSON.stringify(body)).not.toMatch(/Procurement Assistant|buying/)
     }
   })
 

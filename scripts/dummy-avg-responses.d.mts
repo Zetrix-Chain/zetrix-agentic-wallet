@@ -11,6 +11,8 @@ export function presentationDefinition(opts: {
   templateId: string
   state?: string
   service?: { name: string; did: string }
+  /** The claim names asked for under `verifiedAgentCert`; defaults to DUMMY_CLAIMS. */
+  claims?: string[]
 }): { success: true; object: unknown }
 export function signedResultPayload(opts: { presentationId: string; verified?: boolean; claims?: Record<string, unknown>; reasonCode?: string }): string
 export function submitResult(opts: { presentationId: string; payload: string; timestamp: string; reasonCode?: string }): { success: true; object: unknown }

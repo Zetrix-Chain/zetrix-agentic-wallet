@@ -11,6 +11,7 @@ import {
   type Ownership,
 } from '../account-resolution'
 import type { StoredAccount } from '../clients/account-store'
+import { rejectionOf } from './helpers/rejection-of'
 
 /**
  * Review findings on the first version of the per-network account change. An account file may hold the only
@@ -42,7 +43,7 @@ describe('never writes where a different account already is', () => {
     // testnet does not know the old account and mainnet does: it would be placed in account.mainnet.json
     const probe = probeFor({ [TESTNET]: 'not_provisioned', [MAINNET]: 'owns' })
 
-    const err = await resolveNetworkAccount({ files: createAccountFiles(dir), probe }, TESTNET).catch((e: unknown) => e as Error)
+    const err = await rejectionOf<Error>(resolveNetworkAccount({ files: createAccountFiles(dir), probe }, TESTNET))
 
     expect(err).toBeInstanceOf(AccountOwnershipError)
     expect(readJson('account.mainnet.json')).toEqual(mainnetOwn)
@@ -96,7 +97,7 @@ describe('a file that is there but cannot be read is a stop, not "no account"', 
     corrupt('account.mainnet.json')
     const probe = probeFor({})
 
-    const err = await resolveNetworkAccount({ files: createAccountFiles(dir), probe }, MAINNET).catch((e: unknown) => e as Error)
+    const err = await rejectionOf<Error>(resolveNetworkAccount({ files: createAccountFiles(dir), probe }, MAINNET))
 
     expect(err).toBeInstanceOf(AccountOwnershipError)
     expect(err.message).toContain('account.mainnet.json')
@@ -130,7 +131,7 @@ describe('the network recorded inside a file is checked', () => {
   it('stops when account.mainnet.json says its account belongs to testnet', async () => {
     put('account.mainnet.json', { ...legacyAccount, network: TESTNET })
 
-    const err = await resolveNetworkAccount({ files: createAccountFiles(dir), probe: probeFor({}) }, MAINNET).catch((e: unknown) => e as Error)
+    const err = await rejectionOf<Error>(resolveNetworkAccount({ files: createAccountFiles(dir), probe: probeFor({}) }, MAINNET))
 
     expect(err).toBeInstanceOf(AccountOwnershipError)
     expect(err.message).toContain('belongs to zetrix:testnet')
@@ -148,7 +149,7 @@ describe('the refusal tells the user how to go on', () => {
     put('account.json', legacyAccount)
     const probe = probeFor({ [MAINNET]: 'not_provisioned', [TESTNET]: 'not_provisioned' })
 
-    const err = await resolveNetworkAccount({ files: createAccountFiles(dir), probe }, MAINNET).catch((e: unknown) => e as Error)
+    const err = await rejectionOf<Error>(resolveNetworkAccount({ files: createAccountFiles(dir), probe }, MAINNET))
 
     expect(err.message).toMatch(/move account\.json aside \(keep a copy\)/)
     expect(err.message).toMatch(/sandbox reset/)
@@ -157,9 +158,7 @@ describe('the refusal tells the user how to go on', () => {
 
   it('says to check the connection when a Wallet BE could not be asked', async () => {
     put('account.json', legacyAccount)
-    const err = await resolveNetworkAccount({ files: createAccountFiles(dir), probe: probeFor({ [MAINNET]: 'unknown' }) }, MAINNET).catch(
-      (e: unknown) => e as Error,
-    )
+    const err = await rejectionOf<Error>(resolveNetworkAccount({ files: createAccountFiles(dir), probe: probeFor({ [MAINNET]: 'unknown' }) }, MAINNET))
     expect(err.message).toMatch(/check the connection/i)
   })
 })

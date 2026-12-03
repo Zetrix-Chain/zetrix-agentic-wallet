@@ -177,7 +177,7 @@ describe('pay_and_fetch does not pay the policy-write service', () => {
   it('the payer throws before any request is made', async () => {
     const fetchFn = vi.fn()
     const pay = vi.fn()
-    const payer = createPayer({ pay, resolveSymbol: async () => '', fetchFn: fetchFn as never, refuseUrl: refusal })
+    const payer = createPayer({ pay, resolveAsset: async () => ({ symbol: '', decimals: 0, decimalsReadable: false }), fetchFn: fetchFn as never, refuseUrl: refusal })
     await expect(payer({ url: `${BASE}/pay/policy/adopt-template`, method: 'POST', body: '{}' })).rejects.toThrow(/use write_policy/)
     expect(fetchFn).not.toHaveBeenCalled()
     expect(pay).not.toHaveBeenCalled()
@@ -185,7 +185,7 @@ describe('pay_and_fetch does not pay the policy-write service', () => {
 
   it('an ordinary URL is unaffected', async () => {
     const fetchFn = vi.fn().mockResolvedValue({ status: 200, text: async () => 'free' })
-    const payer = createPayer({ pay: vi.fn(), resolveSymbol: async () => '', fetchFn: fetchFn as never, refuseUrl: refusal })
+    const payer = createPayer({ pay: vi.fn(), resolveAsset: async () => ({ symbol: '', decimals: 0, decimalsReadable: false }), fetchFn: fetchFn as never, refuseUrl: refusal })
     expect((await payer({ url: 'https://x.test/free' })).status).toBe(200)
   })
 })

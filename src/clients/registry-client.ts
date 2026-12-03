@@ -18,6 +18,8 @@
  * tool output, so each is flattened to one line and cut at a fixed length.
  */
 import { boundText } from './policy-vocabulary-client.js'
+import { BodyTooLargeError, readBoundedText } from './bounded-body.js'
+import { avgUrlProblem } from '../avg-host.js'
 
 export const REGISTRY_TIMEOUT_MS = 5_000
 
@@ -30,7 +32,7 @@ export const MAX_SEARCH_LIMIT = 50
 export const MIN_KEYWORD_CHARS = 2
 export const MAX_KEYWORD_CHARS = 100
 
-/** Longest body read. A full page of 50 results is well under this. */
+/** Longest body read, in bytes; the read stops there. A full page of 50 results is well under this. */
 const MAX_BODY_CHARS = 1024 * 1024
 const MAX_NAME_CHARS = 200
 const MAX_DESCRIPTION_CHARS = 500
@@ -49,7 +51,8 @@ export type HttpGet = (
   ok: boolean
   status: number
   headers: { get(name: string): string | null }
-  text(): Promise<string>
+  /** Read with a size limit (bounded-body.ts), never whole; null for a reply with no body. */
+  body: ReadableStream<Uint8Array> | null
 }>
 
 export interface RegistryEntry {
@@ -208,16 +211,16 @@ async function fetchJson(url: string, get: HttpGet, timeoutMs: number): Promise<
   }
   const declared = Number(res.headers.get('content-length'))
   if (Number.isFinite(declared) && declared > MAX_BODY_CHARS) {
+    await res.body?.cancel().catch(() => undefined)
     return { available: false, cause: 'bad_reply', detail: 'the reply declared a size larger than any real registry answer' }
   }
   let body: string
   try {
-    body = await res.text()
+    // Counted while it is read: a reply with no content-length is cut off at the limit instead of being buffered whole.
+    body = await readBoundedText(res.body, MAX_BODY_CHARS)
   } catch (e) {
+    if (e instanceof BodyTooLargeError) return { available: false, cause: 'bad_reply', detail: 'the reply was larger than any real registry answer' }
     return { available: false, cause: 'unreadable', detail: `could not read the reply — ${boundText(String((e as Error)?.message ?? e), 200)}` }
-  }
-  if (body.length > MAX_BODY_CHARS) {
-    return { available: false, cause: 'bad_reply', detail: 'the reply was larger than any real registry answer' }
   }
   let json: unknown
   try {
@@ -334,4 +337,126 @@ export async function readRegistryEntry(
 export function describeRegistryUnavailable(read: RegistryUnavailable): string {
   if (read.cause === 'rejected') return `The registry refused the query: ${read.detail}.`
   return `registry unavailable (${read.detail}). No endpoint was returned; do not guess one — try again later.`
+}
+
+// ---- the service card, looked up by did:zid (prove_identity's trust step) --------------------------------------------
+
+/**
+ * The registry's public card lookup by did:zid. Everything this wallet reads from it is in this block:
+ *
+ *   GET {REGISTRY_BASE_URL}/v1/entries/by-did/{url-encoded did:zid}/agent-card.json      public, no key
+ *     200  the same agent card `GET /v1/entries/:id/agent-card.json` serves, with the AVG address on it:
+ *          { name, active, zetrix: { listingState, didZid: { did }, avg: { endpoint } } }
+ *     404  no Listed or Suspended entry has that did:zid
+ *     400  the did:zid is not one the registry could hold (read as bad_did, not as the registry being down)
+ *
+ * `zetrix.avg.endpoint` is the verification gateway (AVG) the service's proof requests must name. Only Zetrix sets it, never the
+ * portal or the service. A Suspended entry is served with `active: false`.
+ */
+export const SERVICE_CARD_BY_DID_PATH = (didZid: string): string => `/v1/entries/by-did/${encodeURIComponent(didZid)}/agent-card.json`
+/** Where on the card the AVG address sits (see {@link SERVICE_CARD_BY_DID_PATH}). */
+const cardAvgUrl = (zetrix: Record<string, unknown>): unknown => {
+  const avg = zetrix.avg
+  return typeof avg === 'object' && avg !== null ? (avg as { endpoint?: unknown }).endpoint : undefined
+}
+
+/** How long a card read is reused before the registry is asked again, so a run of proofs is not one registry call each. */
+export const SERVICE_CARD_CACHE_TTL_MS = 60_000
+const SERVICE_CARD_CACHE_MAX = 500
+
+/** What the trust step needs from a Listed service's card. */
+export interface ServiceCard {
+  didZid: string
+  /** The service name as the registry holds it, bounded to one line. */
+  name: string
+  /** `scheme://host[:port]` of the card's AVG address; null when the card names none, or none that is usable. */
+  avgOrigin: string | null
+}
+
+export type ServiceCardLookup =
+  | { available: true; found: true; card: ServiceCard }
+  | { available: true; found: false; reason: 'bad_did' | 'not_found' }
+  | { available: true; found: false; reason: 'not_active'; listingState: string }
+  | RegistryUnavailable
+
+/**
+ * The origin of an AVG address on a card, under the same host rule as the proof request's address (avg-host.ts): https, or plain
+ * http on a loopback host off mainnet only; never a private or link-local IP literal; no user name or password. A `network` left
+ * out is treated as not mainnet; prove_identity always passes the wallet's own.
+ */
+function avgOriginOf(value: unknown, network: string | undefined): string | null {
+  if (typeof value !== 'string' || value.length > 2048) return null
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return null
+  }
+  if (url.username !== '' || url.password !== '') return null
+  if (avgUrlProblem(url, network ?? '') !== undefined) return null
+  // URL.host is already lower case with the scheme's default port dropped.
+  return `${url.protocol}//${url.host}`
+}
+
+/** One service card by did:zid, never throwing. */
+export async function lookupServiceCard(
+  baseUrl: string,
+  get: HttpGet,
+  didZid: string,
+  timeoutMs = REGISTRY_TIMEOUT_MS,
+  /** The wallet's network: on mainnet a loopback AVG on the card is refused, as in the proof request's address. */
+  network?: string,
+): Promise<ServiceCardLookup> {
+  const wanted = did(didZid, 'zid')
+  if (!wanted) return { available: true, found: false, reason: 'bad_did' }
+  const fetched = await fetchJson(`${baseUrl.replace(/\/+$/, '')}${SERVICE_CARD_BY_DID_PATH(wanted)}`, get, timeoutMs)
+  // The registry answers 400 only when the did:zid cannot be one of its own: the service is not listed, the registry is not down.
+  if (!('ok' in fetched)) return fetched.cause === 'rejected' ? { available: true, found: false, reason: 'bad_did' } : fetched
+  if (fetched.status === 404) return { available: true, found: false, reason: 'not_found' }
+
+  const card = fetched.json as Record<string, unknown> | null
+  const zetrix = (typeof card === 'object' && card !== null ? card.zetrix : null) as Record<string, unknown> | null
+  if (typeof card !== 'object' || card === null || typeof zetrix !== 'object' || zetrix === null) {
+    return { available: false, cause: 'bad_reply', detail: 'the service card was not an object with a zetrix section' }
+  }
+  // A card for another service is never used for this one.
+  if ((zetrix.didZid as { did?: unknown } | undefined)?.did !== wanted) {
+    return { available: false, cause: 'bad_reply', detail: 'the registry answered with the card of a different did:zid' }
+  }
+  if (card.active !== true || zetrix.listingState !== 'Listed') {
+    return { available: true, found: false, reason: 'not_active', listingState: str(zetrix.listingState, 40) ?? 'unknown' }
+  }
+  const name = str(card.name, MAX_NAME_CHARS)
+  if (!name) return { available: false, cause: 'bad_reply', detail: 'the service card carried no name' }
+  return { available: true, found: true, card: { didZid: wanted, name, avgOrigin: avgOriginOf(cardAvgUrl(zetrix), network) } }
+}
+
+/**
+ * {@link lookupServiceCard} behind a short cache. Only answers the registry actually gave are kept (a card, not found, not
+ * Listed); an unavailable registry is never cached, so the next proof asks again instead of reusing a failure.
+ */
+export function createServiceCardLookup(opts: {
+  baseUrl: string
+  get: HttpGet
+  timeoutMs?: number
+  ttlMs?: number
+  now?: () => number
+  /** The wallet's network, for the AVG host rule (see lookupServiceCard). */
+  network?: string
+}): (didZid: string) => Promise<ServiceCardLookup> {
+  const ttlMs = opts.ttlMs ?? SERVICE_CARD_CACHE_TTL_MS
+  const now = opts.now ?? Date.now
+  const cache = new Map<string, { at: number; read: ServiceCardLookup }>()
+  return async (didZid) => {
+    const hit = cache.get(didZid)
+    if (hit && now() - hit.at < ttlMs) return hit.read
+    cache.delete(didZid)
+    const read = await lookupServiceCard(opts.baseUrl, opts.get, didZid, opts.timeoutMs, opts.network)
+    if (read.available) {
+      // Oldest first out: a Map iterates in insertion order.
+      if (cache.size >= SERVICE_CARD_CACHE_MAX) cache.delete(cache.keys().next().value as string)
+      cache.set(didZid, { at: now(), read })
+    }
+    return read
+  }
 }

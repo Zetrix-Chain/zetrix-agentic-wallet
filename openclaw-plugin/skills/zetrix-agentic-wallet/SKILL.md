@@ -107,9 +107,13 @@ A request for an AI Birthcert that does not say which kind ("get me an AI birth 
 4. **If they want both, issue them one after the other, Basic first.** Finish the first, show the credential, and only then start the second. Never start both at once. Each has its own price and needs its own yes: "both" is not a yes to either payment. Never assume Basic is free; read its price from its own check.
 5. **A request that names the kind skips the question** ("verified", "basic", MyDigital ID, owner verification). If the Verified check reports it is unavailable, its preflight says so: tell the user, and offer the Basic one only.
 
+**When a proof request names no claims:** `prove_identity` shares only the default claims (the agent name, the evidence provider and the owner-verified flag), never every claim, and does not ask the owner about them. Do not pass `revealAttribute` to make up for it. If it fails with `NO_DEFAULT_CLAIMS`, nothing was presented: pass the code on to the service, which has to name the claims it needs, and do not retry.
+
 **When more than one credential is held and one must be presented:** `create_verification_qr` prefers the Verified one, then the Basic one, and says which it used. `prove_identity` does more than prefer the Verified one: it presents only that one and picks it by itself; do not pass `vc` unless the user hands you one.
 
-**When `prove_identity` returns `status: "OWNER_CONSENT_REQUIRED"`:** the service asked for personal details (such as the owner's name, ID number or assurance level) and nothing has been shared yet. Ask the owner the result's `question` word for word and wait for their answer; never answer it yourself, and never treat an earlier yes as this one. Then call `prove_identity` again with the same `proofRequest` and `ownerConsent: { consentId, approved }`. On a no it fails with `DISCLOSURE_DECLINED`: pass that code to the service and do not retry. `PROOF_REQUEST_EXPIRED` means the owner took longer than the request lasts: ask the service for a new one.
+**When `prove_identity` returns `status: "OWNER_CONSENT_REQUIRED"`:** the service asked for personal details (such as the owner's name, ID number, phone number, date of birth or country of origin) and nothing has been shared yet. Ask the owner the result's `question` word for word and wait for their answer; never answer it yourself, and never treat an earlier yes as this one. Then call `prove_identity` again with the same `proofRequest` and `ownerConsent: { consentId, approved }`. On a no it fails with `DISCLOSURE_DECLINED`: pass that code to the service and do not retry. `PROOF_REQUEST_EXPIRED` means the owner took longer than the request lasts: ask the service for a new one. The ID number always goes with its ID type, and the question asks about the two together; `OWNER_ID_TYPE_MISSING` means the credential has no ID type, so nothing was shared: pass the code to the service and do not retry.
+
+**Which verifier `prove_identity` presents to:** the verification gateway the proof request names, but only when the Zetrix Registry card of the service that sent it names that same gateway. The wallet checks this itself before asking the owner anything or building any proof; you do not pick or change the verifier. `UNTRUSTED_VERIFIER` (the request names another gateway than the card, or than the one the wallet is pinned to) and `SERVICE_NOT_LISTED` (the service is not in the registry, not listed, suspended, or its card names no gateway) mean nothing was presented: tell the user and do not retry or look for another address. `REGISTRY_UNAVAILABLE` means the registry could not be reached in time: nothing was presented and no verifier was guessed; tell the user and try again later. `INVALID_PROOF_REQUEST` that says the address is private or local means the request names a gateway on a private network or on this machine, which the wallet never contacts (localhost only off mainnet): tell the user and do not retry.
 
 ## Asking for a name
 
@@ -146,10 +150,13 @@ spend from the user's wallet. Every time:
    whether that call paid in `paidThisCall`; count a fee only when it is `true`. One payment covers every
    link until the credential is issued, so describe it as paid once, not once per link.
 6. Before it pays, `request_ai_birthcert_verification` checks whether this holder already has a
-   Verified AI Birthcert. If one is found and still valid, nothing is paid — show it to the user and
-   only call the tool again with `confirmReplaceExistingVc` if they explicitly ask to replace it. An
-   already-expired one needs no `confirmReplaceExistingVc`, but the payment still stops at the
-   price like any other. It can also refuse with
+   Verified AI Birthcert. If one is found, still valid **or already expired**, nothing is paid — put
+   its `askUser` question to the user (it names the credential, and says when it has expired) and
+   only call the tool again with `confirmReplaceExistingVc` set to its exact `vcId` if they explicitly
+   agree to replace it. A confirmed replacement is sent marked as a replacement, and its payment still
+   stops at the price like any other. Never pass `ownerType`, `ownerVerified` or `evidenceAssuranceLevel`:
+   the credential service sets them when it issues the credential, and a call that passes any of them is
+   refused. The only optional detail to ask the owner about is `agentPurpose`. It can also refuse with
    `{ error }` when an already-issued credential exists but could not be confirmed — relay that error
    as given rather than retrying blindly.
 7. `subscribe_and_issue` has the same check, its own way: a still-valid cached credential is always
@@ -159,7 +166,10 @@ spend from the user's wallet. Every time:
    does **not** pay either — it only returns that same existing credential (`issued: false, reason`)
    so it can be shown to the user first. Only call it again with `forceReissue: true` **and**
    `confirmReplaceExistingVc` set to the exact `vcId` you were shown if the user explicitly asks to
-   replace it. It also has the same naming rule as `request_ai_birthcert_verification`: get any
+   replace it. An **expired** cached credential is not reissued silently either: nothing is paid and
+   you get `issued: false, expired: true` with the `vcId` and an `askUser` naming it; replace it only on
+   the user's explicit yes, with `forceReissue: true` and that exact `confirmReplaceExistingVc`.
+   It also has the same naming rule as `request_ai_birthcert_verification`: get any
    name/identifier attribute (e.g. `agentUsername`) from the user directly — never invent one.
 8. **Nothing keeps running after a tool call returns.** `check_ai_birthcert_verification` checks the
    live status once, at the moment you call it, and nothing more — there is no background polling,
@@ -455,5 +465,5 @@ the user's behalf.
 
 If the wallet generated its own credentials, they exist only on this machine and cannot be recovered
 if lost. If the user asks how to back up, tell them to run
-`npx agentic-wallet-mcp@1.0.0 export-credentials` in their own terminal (the version is the wallet this plugin bundles; keep it in the command). **You cannot do this for them** —
+`npx agentic-wallet-mcp@1.0.1 export-credentials` in their own terminal (the version is the wallet this plugin bundles; keep it in the command). **You cannot do this for them** —
 it is deliberately not a tool, so that credentials never enter a conversation.

@@ -59,6 +59,8 @@ export interface HeldCredential {
   label: string
   vcId?: string
   validUntil?: string
+  /** Verified only: the held one has expired. Not "held" for preflight; a new one replaces it, priced as a replacement. */
+  expired?: true
 }
 
 export interface PreflightResult {
@@ -68,6 +70,11 @@ export interface PreflightResult {
    * is priced and `ready` is false); with it, preflight carries on and this says what would be replaced.
    */
   alreadyHeld?: HeldCredential & { replacing?: true }
+  /**
+   * Verified only: the wallet holds an expired one, which a new one would replace. Nothing stops on it, and the fee is
+   * read as a replacement's; request_ai_birthcert_verification still asks the user before replacing it.
+   */
+  replacesExpired?: { label: string; vcId?: string; validUntil?: string }
   /** True only when nothing in `blockers` stands in the way. */
   ready: boolean
   fee?: PreflightFee
@@ -117,7 +124,7 @@ export interface PreflightDeps {
   /** Whether the wallet already holds a valid copy of the credential, answered locally. Optional: absent, nothing is checked. */
   findHeld?: (credential: string) => Promise<HeldCredential | undefined>
   /** `requestAiBirthcertVerification` with `dryRun`, returning `{ quote }` or `{ error }`. */
-  quoteVerified: (input: { agentName: string; dryRun: true }) => Promise<Record<string, unknown>>
+  quoteVerified: (input: { agentName: string; dryRun: true; replacing?: true }) => Promise<Record<string, unknown>>
   /** `subscribeAndIssue` with `dryRun`, returning `{ quote, schema? }` or `{ reason }`. */
   quoteTemplate: (templateId: string) => Promise<Record<string, unknown>>
   queryTokenBalance: (token: string) => Promise<TokenBalanceResult>
@@ -150,10 +157,20 @@ export async function credentialPreflight(deps: PreflightDeps, input: PreflightI
   // FIRST, and free: if the wallet already holds this credential, nothing below matters. The paid call has its own guard
   // against replacing a valid credential, but by then the agent has already walked the user through choosing a name.
   let alreadyHeld: PreflightResult['alreadyHeld']
+  let replacesExpired: PreflightResult['replacesExpired']
   if (deps.findHeld) {
     try {
       const found = await deps.findHeld(input.credential)
-      if (found) {
+      if (found?.expired) {
+        // Priced as the replacement it would be, so the fee shown is the one the request will ask for.
+        const { expired: _expired, ...rest } = found
+        replacesExpired = rest
+        const until = found.validUntil ? `, expired ${found.validUntil.slice(0, 10)}` : ''
+        notChecked.push(
+          `This wallet holds an expired ${found.label}${found.vcId ? ` (${found.vcId}${until})` : ''}. A new one replaces it, so the fee ` +
+            'below is the price of a replacement. The request itself will stop and ask the user to agree to replacing it, naming it.',
+        )
+      } else if (found) {
         const replacing = input.replacing === true
         alreadyHeld = { ...found, ...(replacing ? { replacing: true as const } : {}) }
         if (!replacing) {
@@ -208,7 +225,12 @@ export async function credentialPreflight(deps: PreflightDeps, input: PreflightI
   }
 
   const quoted = isVerified
-    ? await deps.quoteVerified({ agentName: input.agentName?.trim() || placeholderAgentName(), dryRun: true })
+    ? await deps.quoteVerified({
+        agentName: input.agentName?.trim() || placeholderAgentName(),
+        dryRun: true,
+        // The price of a replacement is asked for as one, and only when there is a held cert to replace.
+        ...(alreadyHeld?.replacing || replacesExpired ? { replacing: true as const } : {}),
+      })
     : await deps.quoteTemplate(input.credential)
 
   const quote = quoted.quote as
@@ -226,6 +248,7 @@ export async function credentialPreflight(deps: PreflightDeps, input: PreflightI
         ready: true,
         balances: [],
         unusedPayment,
+        ...(replacesExpired ? { replacesExpired } : {}),
         nextStep: 'confirm_kind_then_collect_details',
         blockers: [],
         notChecked: [
@@ -241,6 +264,7 @@ export async function credentialPreflight(deps: PreflightDeps, input: PreflightI
       ready: false,
       balances: [],
       ...(alreadyHeld ? { alreadyHeld } : {}),
+      ...(replacesExpired ? { replacesExpired } : {}),
       ...(schema ? { schema } : {}),
       blockers: [`Could not price this credential: ${why}`],
       notChecked: [...notChecked, ...uncheckable(isVerified)],
@@ -332,6 +356,7 @@ export async function credentialPreflight(deps: PreflightDeps, input: PreflightI
     balances,
     cap,
     ...(alreadyHeld ? { alreadyHeld } : {}),
+    ...(replacesExpired ? { replacesExpired } : {}),
     ...(unusedPayment ? { unusedPayment } : {}),
     ...(schema ? { schema } : {}),
     blockers,

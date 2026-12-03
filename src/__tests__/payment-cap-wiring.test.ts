@@ -78,6 +78,7 @@ describe('buildSettlementWiring', () => {
       gasPreference: 'self',
       maxSettlementAttempts: 7,
       settlementWaitBudgetMs: 12_345,
+      settlementStuckAfterMs: 678_000,
       aiBirthcertVerifiedTemplateId: 'tpl-verified',
     })
 
@@ -85,6 +86,7 @@ describe('buildSettlementWiring', () => {
       gasPreference: 'self',
       maxSettlementAttempts: 7,
       settlementWaitBudgetMs: 12_345,
+      settlementStuckAfterMs: 678_000,
       verifiedTemplateId: 'tpl-verified',
     })
   })
@@ -95,6 +97,7 @@ describe('buildSettlementWiring', () => {
       gasPreference: 'sponsored',
       maxSettlementAttempts: 20,
       settlementWaitBudgetMs: 90_000,
+      settlementStuckAfterMs: 600_000,
       aiBirthcertVerifiedTemplateId: 'tpl',
     })
 

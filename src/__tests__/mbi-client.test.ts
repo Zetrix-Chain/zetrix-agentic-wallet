@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto'
 import { MbiClient, MbiError } from '../clients/mbi-client'
 
 const mbi = new MbiClient('https://mbi.test/')
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 /** A message signer as Wallet BE's sign-message provides it: UTF-8 message in, hex signature + public key out. */
 const sign = () => vi.fn().mockResolvedValue({ signBlob: 'sig-hex', publicKey: 'b001pk' })

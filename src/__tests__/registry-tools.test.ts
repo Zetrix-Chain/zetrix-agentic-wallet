@@ -18,7 +18,7 @@ const ITEM = {
 }
 
 function reply(status: number, body: unknown): ReturnType<HttpGet> {
-  return Promise.resolve({ ok: status < 300, status, headers: { get: () => null }, text: async () => JSON.stringify(body) })
+  return Promise.resolve({ ok: status < 300, status, headers: { get: () => null }, body: new Response(JSON.stringify(body)).body })
 }
 
 function tools(get?: HttpGet, timeoutMs?: number) {

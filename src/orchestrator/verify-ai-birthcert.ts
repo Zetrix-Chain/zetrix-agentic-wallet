@@ -128,9 +128,21 @@ export interface VerifyAiBirthcertDeps {
 export interface RequestAiBirthcertVerificationInput {
   agentName: string
   agentPurpose?: string
-  evidenceAssuranceLevel?: string
-  ownerType?: string
-  ownerVerified?: string
+  /**
+   * Not inputs: SSIVC sets all three — `ownerType` as the issuer,
+   * `ownerVerified` and `evidenceAssuranceLevel` from the owner's identity check. Listed only so a call that still passes
+   * them is REFUSED with a clear result ({@link refusedOwnerFields}) instead of the value being sent, or silently
+   * dropped. Never sent, never stored.
+   */
+  ownerType?: unknown
+  ownerVerified?: unknown
+  evidenceAssuranceLevel?: unknown
+  /**
+   * Whether the price asked for is a replacement's. Read ONLY on a dry run (credential_preflight sets it when the
+   * owner said they want a replacement for a held cert). On a real request the wallet decides it itself, from the held
+   * cert the owner confirmed with `confirmReplaceExistingVc`; whatever the caller passed is ignored there.
+   */
+  replacing?: boolean
   /** Per-call override of `deps.gasPreference` for this request only. Omit to use the configured default. */
   gasPayer?: GasPreference
   /**
@@ -168,14 +180,14 @@ export interface RequestAiBirthcertVerificationInput {
    */
   discardStuckReceiptAndPayFresh?: string
   /**
-   * Exact `vcId` of a currently-valid Verified AI Birthcert VC that the holder wants replaced anyway.
+   * Exact `vcId` of the Verified AI Birthcert VC the holder agreed to replace.
    * Required to proceed when this holder already has one — found in the local cache, or
    * resolved from a previously-issued session the cache hadn't yet seen (`checkExistingVerifiedVc`)
-   * — and it has not expired. Same "must echo the id you were shown" pattern as
-   * `discardStuckReceiptAndPayFresh`, so a caller cannot decide to replace a still-good credential
-   * without the holder having actually seen it first. Ignored when no existing VC is found at all, or
-   * when the one found has already expired — an expired VC is replaced automatically, with a notice,
-   * and never needs this field.
+   * — whether it is still valid or has already expired (the owner is asked before
+   * any replacement). Same "must echo the id you were shown" pattern as
+   * `discardStuckReceiptAndPayFresh`, so a caller cannot decide to replace a credential
+   * without the holder having actually seen it first. A confirmed replacement is sent to SSIVC with
+   * `replacing: true`. Ignored when no existing VC is found at all.
    */
   confirmReplaceExistingVc?: string
   /**
@@ -206,6 +218,8 @@ export interface RequestVerificationNeedsConfirmation {
 export interface ExistingVerifiedVcNote {
   vcId: string
   validUntil?: string
+  /** Set on a stop (`existingVerifiedVc`) when the held cert has already expired: replacing it still needs the owner's yes. */
+  expired?: true
 }
 
 /**
@@ -316,8 +330,8 @@ export interface RequestVerificationPending {
   /** Set only when this call discarded a stuck receipt before this outcome. */
   discardedPaymentReceipt?: string
   /**
-   * Set only when an existing Verified AI Birthcert VC had already expired — this call is
-   * replacing it automatically, no confirmation needed. Present here too, not only on the
+   * Set only when an existing Verified AI Birthcert VC had already expired and the holder confirmed
+   * replacing it, naming the one replaced. Present here too, not only on the
    * immediately-settled result, because sponsored settlement (the default) can just as easily land
    * on this pending shape instead — the holder must be told either way.
    */
@@ -328,7 +342,7 @@ export type RequestVerificationResult =
   /**
    * `discardedPaymentReceipt` is set only when this call discarded a stuck receipt to pay again.
    * `replacedExpiredVc` is set only when a cached Verified AI Birthcert VC existed but had already
-   * expired — this new session replaces it automatically, no confirmation needed. `message` is
+   * expired and the holder confirmed replacing it — it names the one replaced. `message` is
    * always present here: a live session now exists with MyDigital ID not yet confirmed, and the
    * "no automatic re-check happens" rule needs to reach the model through this always-present
    * field, not only through the tool description's prose — the same reasoning behind
@@ -1455,11 +1469,14 @@ function withNextStep(result: RequestVerificationResult): RequestVerificationRes
   if ('needsConfirmation' in result) return result
   if ('error' in result) return { ...result, nextStep: 'follow_message' }
   if ('existingVerifiedVc' in result) {
-    const until = result.existingVerifiedVc.validUntil ? `, valid until ${result.existingVerifiedVc.validUntil.slice(0, 10)}` : ''
+    // The question names the cert being replaced, and says when it has expired.
+    const held = result.existingVerifiedVc
+    const date = held.validUntil ? held.validUntil.slice(0, 10) : undefined
+    const state = held.expired ? (date ? `, which expired on ${date}` : ', which has expired') : date ? `, valid until ${date}` : ''
     return {
       ...result,
       nextStep: 'ask_user_whether_to_replace',
-      askUser: `You already have a Verified AI Birthcert${until}. Do you want to replace it?`,
+      askUser: `You already have a Verified AI Birthcert (credential id ${held.vcId})${state}. A new one replaces it. Do you want to replace it?`,
     }
   }
   if ('settlementPending' in result) {
@@ -1497,7 +1514,7 @@ async function askToConfirmPayment(
 
 /** What a Verified quote is for: this agent name, with these optional details. */
 function verificationBinding(agentName: string, input: RequestAiBirthcertVerificationInput): QuoteBinding {
-  return { tool: 'request_ai_birthcert_verification', subject: agentName, details: canonicalizeJson(optionalRequestFields(input)) }
+  return { tool: 'request_ai_birthcert_verification', subject: agentName, details: canonicalizeJson(ownerSuppliedFields(input)) }
 }
 
 /** Whether `confirm` is a quote this wallet gave for this request, unexpired, unused and unchanged. */
@@ -1572,6 +1589,9 @@ async function requestAiBirthcertVerificationInner(
     throw new Error('requestAiBirthcertVerification: agentName is required')
   }
   const agentName = input.agentName.trim()
+  // Before anything else, a dry run included: a price must not be read for a request that would be refused.
+  const refused = refusedOwnerFields(input)
+  if (refused) return refused
 
   // A quote takes NEITHER the request lock NOR the prior-session check, deliberately. Both exist to
   // stop two paying requests colliding or one silently orphaning another's receipt —
@@ -1596,21 +1616,52 @@ async function requestAiBirthcertVerificationInner(
 }
 
 /**
- * The four optional request fields, as a spreadable object with absent ones omitted.
+ * The one optional detail the owner may supply: `agentPurpose`. `ownerType`, `ownerVerified` and
+ * `evidenceAssuranceLevel` are not among them: SSIVC sets those ({@link SSIVC_SET_FIELDS}), so they are never copied
+ * here, not even from a stored record an older wallet wrote with them.
  *
- * One definition shared by {@link buildSessionBody}, the two session-store writes, and the
+ * What a quote is bound to ({@link verificationBinding}).
+ */
+function ownerSuppliedFields(source: { agentPurpose?: unknown }): Record<string, string> {
+  const fields: Record<string, string> = {}
+  if (typeof source.agentPurpose === 'string' && source.agentPurpose) fields.agentPurpose = source.agentPurpose
+  return fields
+}
+
+/** The optional session-request fields, absent ones omitted. */
+type OptionalRequestFields = { agentPurpose?: string; replacing?: true }
+
+/**
+ * The optional request fields: the owner's details, plus `replacing: true` for a replacement.
+ *
+ * One definition shared by {@link buildSessionBody}, the session-store writes, and the
  * store-driven replay in {@link checkAiBirthcertVerification}. If they ever drift, a replayed body
  * stops matching what the user paid for — the exact silent data loss this ticket exists to prevent.
  */
-function optionalRequestFields(
-  source: Pick<RequestAiBirthcertVerificationInput, 'agentPurpose' | 'evidenceAssuranceLevel' | 'ownerType' | 'ownerVerified'>,
-): Record<string, string> {
-  const fields: Record<string, string> = {}
-  if (source.agentPurpose) fields.agentPurpose = source.agentPurpose
-  if (source.evidenceAssuranceLevel) fields.evidenceAssuranceLevel = source.evidenceAssuranceLevel
-  if (source.ownerType) fields.ownerType = source.ownerType
-  if (source.ownerVerified) fields.ownerVerified = source.ownerVerified
-  return fields
+function optionalRequestFields(source: { agentPurpose?: unknown; replacing?: unknown }): OptionalRequestFields {
+  return { ...ownerSuppliedFields(source), ...(source.replacing === true ? { replacing: true as const } : {}) }
+}
+
+/**
+ * The fields SSIVC sets, which a caller may no longer pass: `ownerType` as the issuer,
+ * `ownerVerified` and `evidenceAssuranceLevel` from the owner's identity check. Refused rather than
+ * ignored: dropping them silently would leave the agent believing it had told SSIVC who the owner is, or that the owner
+ * is verified.
+ */
+const SSIVC_SET_FIELDS = ['ownerType', 'ownerVerified', 'evidenceAssuranceLevel'] as const
+
+function refusedOwnerFields(input: RequestAiBirthcertVerificationInput): RequestVerificationFailure | undefined {
+  const passed = SSIVC_SET_FIELDS.filter((k) => (input as unknown as Record<string, unknown>)[k] !== undefined)
+  if (passed.length === 0) return undefined
+  const named = passed.length === 1 ? passed[0] : `${passed.slice(0, -1).join(', ')} and ${passed[passed.length - 1]}`
+  return {
+    error:
+      `${named} cannot be set by the agent: the credential service (SSIVC) sets ${passed.length === 1 ? 'it' : 'them'} ` +
+      `when it issues the credential — ownerVerified and evidenceAssuranceLevel from the owner's identity check ` +
+      `(MyDigital ID) — so a request may not claim ${passed.length === 1 ? 'it' : 'them'}. Nothing was quoted, paid or ` +
+      `started. Call request_ai_birthcert_verification again without ${passed.length === 1 ? 'it' : 'them'}. Do not ` +
+      `tell the user they are verified: that is only known once the credential is issued.`,
+  }
 }
 
 /**
@@ -1627,7 +1678,7 @@ async function buildSessionBody(
   agentName: string,
   input: RequestAiBirthcertVerificationInput,
 ): Promise<SsivcSessionRequestBody> {
-  const fields: Record<string, string> = {
+  const fields: Record<string, string | boolean> = {
     publicKey: deps.publicKeyHex,
     address: deps.address,
     timestamp: isoSeconds(deps.now()),
@@ -1649,12 +1700,15 @@ async function buildSessionBody(
  */
 async function buildQuoteBody(
   deps: Pick<VerifyAiBirthcertDeps, 'publicKeyHex' | 'address' | 'now' | 'holderDid' | 'signHexBlob'>,
+  replacing: boolean,
 ): Promise<SsivcQuoteRequestBody> {
   const fields = {
     publicKey: deps.publicKeyHex,
     address: deps.address,
     timestamp: isoSeconds(deps.now()),
     ownerReference: deps.holderDid,
+    // A replacement's price is asked for as a replacement.
+    ...(replacing ? { replacing: true as const } : {}),
   }
   const digestHex = createHash('sha256').update(canonicalizeJson(fields), 'utf8').digest('hex')
   const { signBlob: signedData } = await deps.signHexBlob(digestHex)
@@ -1665,9 +1719,22 @@ async function buildQuoteBody(
  * What SSIVC says a session costs, from its quote, which creates nothing and needs no name. `undefined` when this SSIVC has
  * no quote, so the caller uses the 402 check.
  */
-async function readSsivcQuote(deps: VerifyAiBirthcertDeps): Promise<SsivcQuote | undefined> {
+async function readSsivcQuote(deps: VerifyAiBirthcertDeps, replacing: boolean): Promise<SsivcQuote | undefined> {
   if (typeof deps.ssivc.quoteSession !== 'function') return undefined
-  return deps.ssivc.quoteSession(await buildQuoteBody(deps))
+  return deps.ssivc.quoteSession(await buildQuoteBody(deps, replacing))
+}
+
+/**
+ * Whether the local cache holds a Verified AI Birthcert for this holder, valid or expired. Cheap and without network, for a
+ * dry run only; a lookup that fails counts as nothing held, so the quote is a fresh issuance's (a real payment re-quotes).
+ */
+async function holdsVerifiedVc(deps: Pick<VerifyAiBirthcertDeps, 'cache' | 'verifiedTemplateId'>): Promise<boolean> {
+  if (!deps.cache || !deps.verifiedTemplateId) return false
+  try {
+    return !!(await deps.cache.get(deps.verifiedTemplateId))?.vcId
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -1679,12 +1746,19 @@ async function quoteVerification(
   agentName: string,
   input: RequestAiBirthcertVerificationInput,
 ): Promise<RequestVerificationResult> {
-  const priced = await readSsivcQuote(deps)
+  // A replacement's price only when there is a held cert to replace, valid or expired: the agent's word
+  // alone is not enough, as on the paid path.
+  const replacing = input.replacing === true && (await holdsVerifiedVc(deps))
+  const priced = await readSsivcQuote(deps, replacing)
   if (!priced) {
     // This SSIVC has no quote route, so the only way to see its price is a session request. That request never carries the
     // user's name or details: a session SSIVC makes from it would hold the name, and the user's real request would then be
     // refused as a taken name. It carries a throwaway name of its own instead.
-    const probed = await challengeQuote(deps, priceCheckName(deps.now()), { agentName: '', gasPayer: input.gasPayer })
+    const probed = await challengeQuote(deps, priceCheckName(deps.now()), {
+      agentName: '',
+      gasPayer: input.gasPayer,
+      replacing: replacing || undefined,
+    })
     // SSIVC is not charging, so the probe made a session nobody will receive. It is dropped, and reported as what it is: a
     // free price.
     if ('created' in probed) return { quote: FREE_QUOTE }
@@ -1782,7 +1856,7 @@ async function startFreeSession(
   if (typeof deps.ssivc.quoteSession !== 'function' || typeof deps.ssivc.startSession !== 'function') return undefined
   let priced: SsivcQuote | undefined
   try {
-    priced = await readSsivcQuote(deps)
+    priced = await readSsivcQuote(deps, input.replacing === true)
   } catch {
     // Cannot tell. The paying path asks the user before it pays, so not knowing is safe there.
     return undefined
@@ -1810,7 +1884,7 @@ async function startFreeSession(
 async function recordFreeSession(
   deps: Pick<VerifyAiBirthcertDeps, 'sessionStore' | 'now' | 'holderDid'>,
   agentName: string,
-  fields: Record<string, string>,
+  fields: OptionalRequestFields,
   session: SsivcSessionCreated,
 ): Promise<RequestVerificationResult> {
   let unsaved = ''
@@ -1950,24 +2024,38 @@ function unresolvedReceiptAdvice(stored: StoredSsivcSession): string {
 /** {@link checkExistingVerifiedVc}'s verdict. */
 type ExistingVcCheck =
   | { kind: 'none' }
-  /** A VC exists (cached, or resolved from a prior issued session) but has already expired — replace it automatically, with a notice. */
-  | { kind: 'expired'; note: ExistingVerifiedVcNote }
-  /** A VC exists and is still valid, and the caller has not confirmed replacing it. */
+  /**
+   * A VC exists (cached, or resolved from a prior issued session) and the owner confirmed replacing it with its exact
+   * `vcId`. The request goes ahead marked `replacing: true`; `expired` says whether the replaced one had expired.
+   */
+  | { kind: 'replacing'; note: ExistingVerifiedVcNote; expired: boolean }
+  /** A VC exists, valid or expired, and the caller has not confirmed replacing it. */
   | { kind: 'blocked'; result: ExistingVerifiedVcBlocked }
   /** A prior session reached `issued` but its VC could not be resolved (transient MBI error, subject mismatch, …) — never pay over that uncertainty. */
   | { kind: 'unresolved'; result: RequestVerificationFailure }
 
-/** Builds the `blocked` verdict for a still-valid existing VC — shared by the cache-hit and session-store-fallback paths below. */
-function existingVcBlocked(note: ExistingVerifiedVcNote): ExistingVerifiedVcBlocked {
+/**
+ * The verdict for an existing VC: go ahead only when the owner confirmed THIS cert's exact id, otherwise stop and ask —
+ * the same rule whether it is still valid or has already expired. Shared by the cache-hit and
+ * session-store-fallback paths below.
+ */
+function decideExistingVc(input: RequestAiBirthcertVerificationInput, note: ExistingVerifiedVcNote, expired: boolean): ExistingVcCheck {
+  if (input.confirmReplaceExistingVc === note.vcId) return { kind: 'replacing', note, expired }
+  return { kind: 'blocked', result: existingVcBlocked(note, expired) }
+}
+
+/** Builds the `blocked` verdict for an existing VC, still valid or already expired. */
+function existingVcBlocked(note: ExistingVerifiedVcNote, expired: boolean): ExistingVerifiedVcBlocked {
+  const state = expired
+    ? `but it has expired` + (note.validUntil ? ` (valid until ${note.validUntil})` : '')
+    : `and is still valid` + (note.validUntil ? ` until ${note.validUntil}` : '')
   return {
-    existingVerifiedVc: note,
+    existingVerifiedVc: { ...note, ...(expired ? { expired: true as const } : {}) },
     message:
-      `A Verified AI Birthcert already exists for this holder and is still valid` +
-      (note.validUntil ? ` until ${note.validUntil}` : '') +
-      ` (credential id ${note.vcId}). Nothing was paid and no new verification session was started. ` +
-      `Show this to the user before doing anything else. Call request_ai_birthcert_verification ` +
-      `again with confirmReplaceExistingVc set to exactly "${note.vcId}" only if the user explicitly ` +
-      `wants to replace it.`,
+      `A Verified AI Birthcert already exists for this holder ${state} (credential id ${note.vcId}). Nothing was paid and ` +
+      `no new verification session was started. A new one replaces it, so ask the user first, naming this credential. ` +
+      `Call request_ai_birthcert_verification again with confirmReplaceExistingVc set to exactly "${note.vcId}" only if ` +
+      `the user explicitly agrees to replace it.`,
   }
 }
 
@@ -1981,7 +2069,7 @@ function existingVcBlocked(note: ExistingVerifiedVcNote): ExistingVerifiedVcBloc
  *   one's). Holder-scoped and cheap (no network), but can go STALE: it only ever holds what a PRIOR
  *   `check_ai_birthcert_verification` call downloaded and cached, so it never learns about a session
  *   that has since reached `issued` without `check_` being called again — this also applies again
- *   after the auto-replace path itself pays for a fresh session that `check_` never confirms.
+ *   after a confirmed replacement itself pays for a fresh session that `check_` never confirms.
  * - The session store's last confirmed status. If it reached `issued`, its `vcId` is resolved via
  *   `fetchAndCacheIssuedVc` — the SAME resolution `check_ai_birthcert_verification` itself uses —
  *   whenever it might be newer than (or absent from) the cache, i.e. whenever the cache is empty or
@@ -2014,9 +2102,9 @@ function existingVcBlocked(note: ExistingVerifiedVcNote): ExistingVerifiedVcBloc
  *
  * - Nothing found for this holder, either way: proceed exactly as before.
  * - Found and expired: `isVcValid` fails closed on a malformed date, so this fires whenever the VC
- *   is genuinely no longer good — the caller need not (and cannot) confirm anything, since there is
- *   nothing left to lose by replacing a dead credential.
- * - Found and still valid: refuse to spend or start a new session unless `confirmReplaceExistingVc`
+ *   is genuinely no longer good. Treated exactly like a valid one below: the owner
+ *   is asked first, and the result says it has expired.
+ * - Found, valid or expired: refuse to spend or start a new session unless `confirmReplaceExistingVc`
  *   echoes back this exact `vcId` — the same "must have been shown the id" pattern as
  *   `discardStuckReceiptAndPayFresh`, so a caller cannot decide on the holder's behalf to replace a
  *   still-good credential it was never shown.
@@ -2084,7 +2172,7 @@ async function checkExistingVerifiedVc(
         const resolved = await fetchAndCacheIssuedVc(deps, vcId)
         if ('cacheError' in resolved) {
           if (resolved.expired) {
-            return { kind: 'expired', note: { vcId, ...(resolved.validUntil ? { validUntil: resolved.validUntil } : {}) } }
+            return decideExistingVc(input, { vcId, ...(resolved.validUntil ? { validUntil: resolved.validUntil } : {}) }, true)
           }
           if (!resolved.foreignHolder) {
             return {
@@ -2104,9 +2192,7 @@ async function checkExistingVerifiedVc(
           // foreignHolder — this session belongs to a DIFFERENT holder. Fall through
           // to whatever the cache says for the CURRENT holder (may itself be `none`).
         } else {
-          const note: ExistingVerifiedVcNote = { vcId, validUntil: resolved.validUntil }
-          if (input.confirmReplaceExistingVc === vcId) return { kind: 'none' }
-          return { kind: 'blocked', result: existingVcBlocked(note) }
+          return decideExistingVc(input, { vcId, validUntil: resolved.validUntil }, false)
         }
       }
     }
@@ -2114,9 +2200,7 @@ async function checkExistingVerifiedVc(
 
   if (cached && cached.vcId) {
     const note: ExistingVerifiedVcNote = { vcId: cached.vcId, ...(cached.validUntil ? { validUntil: cached.validUntil } : {}) }
-    if (!isVcValid(cached, deps.now())) return { kind: 'expired', note }
-    if (input.confirmReplaceExistingVc === cached.vcId) return { kind: 'none' }
-    return { kind: 'blocked', result: existingVcBlocked(note) }
+    return decideExistingVc(input, note, !isVcValid(cached, deps.now()))
   }
 
   return { kind: 'none' }
@@ -2152,8 +2236,10 @@ async function requestAiBirthcertVerificationLocked(
   const existingVc = await checkExistingVerifiedVc(deps, input)
   if (existingVc.kind === 'blocked' || existingVc.kind === 'unresolved') return existingVc.result
 
-  const result = await requestAiBirthcertVerificationLockedInner(deps, agentName, input)
-  if (existingVc.kind === 'expired' && canCarryReplacedExpiredVc(result)) {
+  // The wallet, not the caller, says whether this is a replacement — only when the owner confirmed a held cert.
+  const replacing = existingVc.kind === 'replacing'
+  const result = await requestAiBirthcertVerificationLockedInner(deps, agentName, { ...input, replacing: replacing || undefined })
+  if (existingVc.kind === 'replacing' && existingVc.expired && canCarryReplacedExpiredVc(result)) {
     return { ...result, replacedExpiredVc: existingVc.note }
   }
   return result
@@ -2263,7 +2349,7 @@ async function payOrReplayLocked(
    * replayed an incomplete body AND overwrote the record with the empty set, permanently deleting
    * what the user paid for. Silence must never delete; only an explicit new value may override.
    */
-  const effectiveOptionalFields: Record<string, string> = {
+  const effectiveOptionalFields: OptionalRequestFields = {
     ...(decision.kind === 'replay_receipt' ? optionalRequestFields(decision.stored) : {}),
     ...optionalRequestFields(input),
   }

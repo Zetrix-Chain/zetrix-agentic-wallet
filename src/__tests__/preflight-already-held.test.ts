@@ -167,8 +167,21 @@ describe('createHeldCredentialFinder', () => {
     expect((await finder(cache)(BASIC_TESTNET))?.label).toBe('Basic AI Birthcert')
   })
 
-  it('does not count an expired credential: it is not worth keeping, and buying a new one is right', async () => {
+  it('does not count an expired template credential as held: buying a new one is right', async () => {
+    const r = await finder(cacheOf(entry({ templateId: BASIC_TESTNET, vcId: 'did:zid:basic', validUntil: '2026-01-01T00:00:00Z' })))('AI Birthcert')
+
+    expect(r).toBeUndefined()
+  })
+
+  // Review round 1: a new Verified one replaces the expired one, and SSIVC prices a replacement as one.
+  it('reports an expired Verified AI Birthcert as expired, so preflight can price its replacement', async () => {
     const r = await finder(cacheOf(entry({ validUntil: '2026-01-01T00:00:00Z' })))(VERIFIED_AI_BIRTHCERT)
+
+    expect(r).toEqual({ label: 'Verified AI Birthcert', vcId: 'did:zid:7ad1eaef', validUntil: '2026-01-01T00:00:00Z', expired: true })
+  })
+
+  it('does not report an expired Verified AI Birthcert it cannot name', async () => {
+    const r = await finder(cacheOf(entry({ vcId: undefined, validUntil: '2026-01-01T00:00:00Z' })))(VERIFIED_AI_BIRTHCERT)
 
     expect(r).toBeUndefined()
   })

@@ -38,7 +38,7 @@ import { WalletBeClient, WalletBeError } from './clients/wallet-be-client.js'
 import { WalletBeSigner } from './signer.js'
 import { createFsPresentedNonceStore } from './clients/presented-nonce-store.js'
 import { createX401WalletFactory } from './x401-wallet-factory.js'
-import { avgPresentationClientFor } from './clients/avg-presentation-client.js'
+import { avgPresentationClientAt } from './clients/avg-presentation-client.js'
 import { encodePublicKey } from './public-key.js'
 import { MbiClient, type PayRequirement } from './clients/mbi-client.js'
 import { ZidResolverClient } from './clients/zid-resolver-client.js'
@@ -75,6 +75,7 @@ import {
 import { createDegradedServer, flattenError } from './degraded-server.js'
 import { buildToolContent } from './tool-result.js'
 import { describeToolError } from './tool-error.js'
+import { closeInputSchemas, refuseUndeclaredInputs } from './declared-inputs.js'
 import { SsivcClient } from './clients/ssivc-client.js'
 import { createFsSsivcSessionStore } from './clients/ssivc-session-store.js'
 import { createFsDownloadQuarantineStore } from './clients/ssivc-download-quarantine-store.js'
@@ -116,7 +117,8 @@ const CONFIRM_QUOTE_PROPERTIES = {
 }
 
 export function buildToolList() {
-  return [
+  // Every schema is closed (additionalProperties: false); main() also refuses undeclared inputs at dispatch.
+  return closeInputSchemas([
     {
       name: 'wallet_status',
       description:
@@ -139,9 +141,11 @@ export function buildToolList() {
       name: 'prove_identity',
       description:
         'Answer an x401 PROOF-REQUEST and return the PROOF-RESPONSE header to replay to the resource server. ' +
-        'The wallet presents only its Verified AI Birthcert, and only to the verification gateway in its own configuration, so there is no credential to pick. ' +
-        'If it cannot, it presents nothing and the error starts with a code: CREDENTIAL_NOT_HELD (no Verified AI Birthcert is held: get one with subscribe_and_issue), CREDENTIAL_EXPIRED (renew it the same way), CREDENTIAL_REVOKED (tell the user a new one must be issued), UNTRUSTED_VERIFIER (the challenge names a different verifier: tell the user and do not retry), INVALID_PROOF_REQUEST (pass the header exactly as the service sent it), PROOF_REQUEST_EXPIRED (the request is too old: ask the service for a new one) or DISCLOSURE_DECLINED (the owner said no: pass the code on to the service and do not retry). ' +
-        'The agent name, the evidence provider and the owner-verified flag are shared without asking. If the service asks for anything more (such as the owner\'s name, ID number or assurance level), nothing is shared and the result has status OWNER_CONSENT_REQUIRED with a `question` naming the service: ask the owner that question in chat, wait for their answer and never answer it for them, then call again with the same proofRequest and ownerConsent { consentId, approved }. ' +
+        'The wallet presents only its Verified AI Birthcert, so there is no credential to pick. ' +
+        'It presents to the verification gateway the proof request names, and only after checking in the Zetrix Registry that this gateway is the one on the registry card of the service that sent the request; a wallet pinned to one gateway (AVG_BASE_URL or OID4VP_BASE_URL) accepts only that one and still checks the card. ' +
+        'If it cannot, it presents nothing and the error starts with a code: CREDENTIAL_NOT_HELD (no Verified AI Birthcert is held: get one with subscribe_and_issue), CREDENTIAL_EXPIRED (renew it the same way), CREDENTIAL_REVOKED (tell the user a new one must be issued), UNTRUSTED_VERIFIER (the proof request names a verifier other than the one on the registry card of the service, or than the pinned one: tell the user and do not retry), SERVICE_NOT_LISTED (the service is not in the registry, not listed, suspended, or its card names no verifier: tell the user and do not retry), REGISTRY_UNAVAILABLE (the registry could not be reached, so nothing was checked or presented: tell the user and try again later; never guess a verifier), INVALID_PROOF_REQUEST (the header is malformed: pass it exactly as the service sent it; or it names a private or local verifier address: tell the user and do not retry), PROOF_REQUEST_EXPIRED (the request is too old: ask the service for a new one) or DISCLOSURE_DECLINED (the owner said no: pass the code on to the service and do not retry). ' +
+        'The agent name, the evidence provider and the owner-verified flag are shared without asking. If the service asks for anything more (such as the owner\'s name, ID number, phone number, date of birth or country of origin), nothing is shared and the result has status OWNER_CONSENT_REQUIRED with a `question` naming the service as its registry card names it: ask the owner that question in chat, wait for their answer and never answer it for them, then call again with the same proofRequest and ownerConsent { consentId, approved }. ' +
+        'The owner\'s ID number is always shared with its ID type; if the credential has no ID type, nothing is presented and the error starts with OWNER_ID_TYPE_MISSING: pass the code on to the service and do not retry. ' +
         'The result carries `credentialStatus`, the issuer\'s answer on whether the credential has been revoked. ' +
         'If it is "unknown" the check could not be made (the credential was used anyway); say so only if the verifier then refuses it.',
       inputSchema: {
@@ -149,7 +153,7 @@ export function buildToolList() {
         properties: {
           proofRequest: { type: 'string', description: 'The PROOF-REQUEST header value from the 401 challenge.' },
           vc: { type: 'object', description: 'The Verified AI Birthcert to present. Omit it to use the one this wallet holds; a credential that is not a Verified AI Birthcert is refused.' },
-          revealAttribute: { type: 'array', items: { type: 'string' }, description: 'Dotted disclosure paths to reveal. Omit to reveal exactly the claims the challenge (DCQL) requests; a challenge naming no claims reveals all.' },
+          revealAttribute: { type: 'array', items: { type: 'string' }, description: 'Dotted disclosure paths to reveal. Omit to reveal exactly the claims the challenge (DCQL) requests; a challenge naming no claims gets only the default claims (agent name, evidence provider, owner verified), never every claim. If the credential has no default claims, nothing is presented and the error starts with NO_DEFAULT_CLAIMS: pass the code on to the service and do not retry.' },
           issuerKeys: {
             type: 'object',
             properties: {
@@ -195,7 +199,7 @@ export function buildToolList() {
         properties: {
           vc: { type: 'object', description: 'The VerifiableCredential to present. Omit to present the Verified AI Birthcert if the wallet holds one, otherwise the Basic AI Birthcert.' },
           credential: { type: 'string', enum: ['verified', 'basic'], description: 'Which kind to present: "verified" for the Verified AI Birthcert, "basic" for the Basic AI Birthcert. Omit to present the Verified one if the wallet holds one, otherwise the Basic one. If the wallet does not hold the kind you name, nothing is presented in its place. It cannot be combined with vc.' },
-          revealAttribute: { type: 'array', items: { type: 'string' }, description: 'Dotted disclosure paths to reveal, for example verifiedAiBirthcert.ownerName. Omit to reveal the standard set; name attributes only when the user asks for specific ones, using the attribute names of the credential being presented.' },
+          revealAttribute: { type: 'array', items: { type: 'string' }, description: 'Dotted disclosure paths to reveal, for example verifiedAiBirthcert.ownerName. Omit to reveal the standard set; name attributes only when the user asks for specific ones, using the attribute names of the credential being presented. Naming the owner\'s ID number (ownerId) also reveals its ID type (ownerIdType); if the credential has no ID type, nothing is presented and the reason starts with OWNER_ID_TYPE_MISSING.' },
           revealAll: { type: 'boolean', description: 'Set true only when the user explicitly asks to reveal every attribute of the credential, instead of the standard set. It cannot be combined with revealAttribute.' },
           expiryMinutes: { type: 'number', description: 'How long the link stays openable, in whole minutes from 1 to 60. Default 5.' },
         },
@@ -909,8 +913,11 @@ export function buildToolList() {
         'reason } instead, and nothing is paid. Show that existing credential to the user and ask whether ' +
         'they actually want to replace it; only call this tool again, with BOTH forceReissue:true and ' +
         'confirmReplaceExistingVc set to exactly the vcId you were shown, if they explicitly say yes. Never ' +
-        'pass confirmReplaceExistingVc on your own judgement. When nothing valid is cached, forceReissue has ' +
-        'no effect either way — that case has always paid and issued fresh. When a call DOES render a full ' +
+        'pass confirmReplaceExistingVc on your own judgement. If the cached credential has EXPIRED, it is not replaced ' +
+        'silently either: nothing is paid and you get { issued: false, expired: true, vcId, askUser, reason } naming it. ' +
+        'Put askUser to the user and replace it only on their explicit yes, with forceReissue:true and ' +
+        'confirmReplaceExistingVc set to exactly that vcId. When nothing is cached, forceReissue has ' +
+        'no effect either way. When a call DOES render a full ' +
         'credential to the user (a fresh issuance, a plain cache hit, or a confirmed replace), show every ' +
         'claim under vc.credentialSubject as a table — not a cherry-picked subset — labelling each key by ' +
         'title-casing it (the exact claim set varies by template; use schema.required/optional to know what ' +
@@ -991,10 +998,10 @@ export function buildToolList() {
           forceReissue: {
             type: 'boolean',
             description:
-              'Alone, this does NOT pay again — if a valid credential is already cached it only returns that ' +
-              'credential (issued: false, fromCache: true, reason) so it can be shown to the user first. Pair ' +
-              'it with confirmReplaceExistingVc to actually pay and reissue over a still-valid one. Has no ' +
-              'effect when nothing valid is cached — that case always pays and issues fresh regardless.',
+              'Alone, this does NOT pay again — if a credential is already cached, valid or expired, it only returns ' +
+              'that credential (issued: false, reason) so it can be shown to the user first. Pair ' +
+              'it with confirmReplaceExistingVc to actually pay and reissue over it. Has no ' +
+              'effect when nothing is cached.',
           },
           confirm: {
             type: 'object',
@@ -1010,8 +1017,8 @@ export function buildToolList() {
           confirmReplaceExistingVc: {
             type: 'string',
             description:
-              'Only for replacing a cached credential that is STILL VALID (not expired). Pass the exact vcId ' +
-              'from a prior forceReissue response — never a guess, never made up. Only set this after the ' +
+              'Only for replacing a cached credential, still valid or expired. Pass the exact vcId ' +
+              'from a prior forceReissue or expired response — never a guess, never made up. Only set this after the ' +
               'user has SEEN that existing credential and explicitly asked to replace it; omit it otherwise, ' +
               'and never set it without forceReissue also being true. A mismatched value is ignored: nothing ' +
               'is paid and you get the same { issued: false, reason } response again, naming the id to ' +
@@ -1054,9 +1061,10 @@ export function buildToolList() {
         'must be unique — if this exact name has already been used to request a Verified AI Birthcert, ' +
         'issuance will fail. ' +
         'Before calling, ' +
-        'ask the human owner whether they want to supply any of the optional fields — agentPurpose, ' +
-        'evidenceAssuranceLevel, ownerType, ownerVerified — do not silently omit them; they only need ' +
-        'to say no. Calling this ' +
+        'ask the human owner whether they want to supply the one optional field, agentPurpose — do not ' +
+        'silently omit it; they only need to say no. Never pass ownerType, ownerVerified or ' +
+        'evidenceAssuranceLevel: the credential service sets them when it issues the credential, and a call ' +
+        'that passes any of them is refused with { error } and nothing is paid. Calling this ' +
         'again with the SAME agentName while a prior session is still pending returns that same ' +
         'session unchanged — no new session is started and nothing is paid again. A new link after an expired one ' +
         'does not pay again either: it reuses the payment already made, which is only used up once the credential is ' +
@@ -1121,9 +1129,11 @@ export function buildToolList() {
         'is started — you get back { existingVerifiedVc: { vcId, validUntil }, message } instead. Show ' +
         'that existing credential to the user and ask whether they actually want to replace it; only ' +
         'call this tool again, with confirmReplaceExistingVc set to exactly existingVerifiedVc.vcId, if ' +
-        'they explicitly say yes. Never pass confirmReplaceExistingVc on your own judgement. If the ' +
-        'existing VC has already EXPIRED, it needs no confirmReplaceExistingVc, but the payment still stops at the price like ' +
-        'any other, and a result that went ahead carries replacedExpiredVc: { vcId, validUntil } naming the one it replaced. That ' +
+        'they explicitly say yes. Never pass confirmReplaceExistingVc on your own judgement. The same holds when the ' +
+        'existing VC has already EXPIRED: nothing is paid and you get existingVerifiedVc with expired: true and an askUser ' +
+        'naming it; replace it only on the user\'s explicit yes, with confirmReplaceExistingVc. A confirmed replacement is ' +
+        'sent to the credential service marked as a replacement, and its payment still stops at the price like any other. ' +
+        'A result that went ahead over an expired one carries replacedExpiredVc: { vcId, validUntil } naming the one it replaced. That ' +
         'field can appear on a settled session, on a payment still settling, or on an EARLIER call\'s ' +
         'still-pending session simply being returned unchanged — so treat it only as "the holder\'s old ' +
         'VC had expired", never as proof that THIS call itself just spent money; read the rest of the ' +
@@ -1145,9 +1155,6 @@ export function buildToolList() {
               'When the user answers with a name — even a short phrase, even one that repeats words from your question — that IS the name: use it as given and do not ask for it again, unless it was refused (for example already in use). Tidying it (spaces or capitals, say) is optional and never needed; if you do want to suggest a tidier form, ask and WAIT for their answer, and use the tidied form only after a yes. Never go ahead on a name, or on a payment, that the user has not agreed to. Any example you give is only an example of the format, not a suggestion to use.',
           },
           agentPurpose: { type: 'string', description: 'Optional — what this agent does, e.g. "Negotiate and settle supplier invoices".' },
-          evidenceAssuranceLevel: { type: 'string', description: 'Optional — assurance level of the identity evidence, e.g. "high".' },
-          ownerType: { type: 'string', description: 'Optional — the owner\'s type, e.g. "Individual".' },
-          ownerVerified: { type: 'string', description: 'Optional — whether the owner is already verified, as the string "true" or "false".' },
           gasPayer: {
             type: 'string',
             enum: ['sponsored', 'self'],
@@ -1209,13 +1216,11 @@ export function buildToolList() {
           confirmReplaceExistingVc: {
             type: 'string',
             description:
-              'Only for replacing a Verified AI Birthcert VC that is STILL VALID (not expired). Pass ' +
+              'Only for replacing a Verified AI Birthcert VC the user already holds, still valid or expired. Pass ' +
               'the exact vcId from a prior existingVerifiedVc response — never a guess, never made up. ' +
               'Only set this after the user has SEEN that existing credential and explicitly asked to ' +
               'replace it; omit it otherwise. A mismatched or unconfirmed value is ignored: nothing is ' +
-              'paid and no session is started, and you get the same existingVerifiedVc block again. ' +
-              'Not needed at all when the existing VC has already expired — that case replaces itself ' +
-              'automatically.',
+              'paid and no session is started, and you get the same existingVerifiedVc block again.',
           },
         },
         required: ['agentName'],
@@ -1226,7 +1231,7 @@ export function buildToolList() {
       description:
         'FREE readiness check — call this FIRST, before collecting ANY application detail from the user, ' +
         'whenever they ask for a credential. Spends nothing, signs no transaction, creates no session for the user. ' +
-        'Returns { ready, fee, balances, cap, schema?, alreadyHeld?, unusedPayment?, blockers, notChecked }: the live fee and which side ' +
+        'Returns { ready, fee, balances, cap, schema?, alreadyHeld?, replacesExpired?, unusedPayment?, blockers, notChecked }: the live fee and which side ' +
         'pays gas, the balances that matter, whether the spending limit permits it, and — for a template ' +
         'credential — the attributes it requires. `blockers` lists EVERY reason it is not ready at once ' +
         '(a low balance and a too-low spending limit are different problems and both appear together), so ' +
@@ -1243,6 +1248,8 @@ export function buildToolList() {
         'If the result has `alreadyHeld`, this wallet already holds a valid copy of that credential: tell the user so, name it, ' +
         'and stop — do not ask for an agent name or any other detail, and do not begin an issuance. A new one would replace it. That stop applies to that credential only: the `choice` note still applies to the other kind. ' +
         'Only when the user has explicitly said they want a replacement, run this check with replacing: true. ' +
+        'If a Verified result has `replacesExpired`, the wallet holds an expired one: this is not a stop, and the fee is already the price of ' +
+        'a replacement. Tell the user a new one replaces the expired one; the request will ask them to agree to that, naming it. ' +
         'If a Verified result has `unusedPayment`, an earlier payment has not been used yet and the next link reuses it: ' +
         'no new payment is needed, so do not ask the user to agree to a fee for it, and follow its `note`. ' +
         'When a user asks for an AI Birthcert and the request does not say which kind they want (Basic, which is self-declared, or Verified, through MyDigital ID), do not pick one: follow the `choice` note in the result, which is to run this check for both kinds, tell the user the difference in plain words, and ask which they prefer. ' +
@@ -1270,7 +1277,7 @@ export function buildToolList() {
             type: 'boolean',
             description:
               'Set true ONLY when the user has explicitly said they want a replacement for the credential they already hold. Never infer it: ' +
-              'without it, a credential the wallet already holds stops the check.',
+              'without it, a credential the wallet already holds stops the check. For the Verified one, the price is then asked for as a replacement.',
           },
         },
         required: ['credential'],
@@ -1302,10 +1309,11 @@ export function buildToolList() {
         '"Credential Details" table covering vcId (label it "VC ID"), validUntil ("Valid Until"), and ' +
         'EVERY claim under `vc.credentialSubject` (whatever nested object holds them) — do not cherry-pick ' +
         'a few and drop the rest. Use these labels for the claim keys you recognise: agentName -> "Agent ' +
-        'Name", ownerName -> "Owner Name", ownerId -> "Owner ID", dob -> "Date of Birth", ownerVerified -> ' +
-        '"Owner Verified", evidenceMethod -> "Evidence Method", evidenceProvider -> "Evidence Provider", ' +
+        'Name", ownerName -> "Owner Name", ownerId -> "Owner ID", ownerIdType -> "Owner ID Type", ownerPhoneNumber -> "Owner Phone Number", ' +
+        'dob -> "Date of Birth", countryOfOrigin -> "Country of Origin", ownerVerified -> ' +
+        '"Owner Verified", ownerType -> "Owner Type", ownerConsent -> "Owner Consent", evidenceMethod -> "Evidence Method", evidenceProvider -> "Evidence Provider", ' +
         'evidenceDate -> "Evidence Date"; for any other key present, title-case it rather than omitting it ' +
-        '— the template can carry optional claims (agentPurpose, ownerType, countryOfOrigin, ' +
+        '— the template can carry optional claims (agentPurpose, ' +
         'additionalDetails, etc.) that were not enumerated here. If `vcPassImagePaths` is also present, ' +
         'the credential\'s own pass-design image(s) came back attached to this result — tell the user ' +
         'their credential\'s official pass design is shown below and display the image(s); do not ' +
@@ -1461,7 +1469,7 @@ export function buildToolList() {
         required: ['id'],
       },
     },
-  ]
+  ])
 }
 
 // --- wiring helpers (integration seam) ---
@@ -1745,7 +1753,7 @@ export function buildPreflightTokenDeps(
 export function buildToolConfig(
   config: Pick<
     AgenticWalletConfig,
-    'network' | 'policyRegistryAddress' | 'policyTemplateAddress' | 'policyTemplatePublisher' | 'aiBirthcertVerifiedTemplateId' | 'oid4vpBaseUrl'
+    'network' | 'policyRegistryAddress' | 'policyTemplateAddress' | 'policyTemplatePublisher' | 'aiBirthcertVerifiedTemplateId' | 'verifierPin'
   >,
   holderDid: string,
   zetrixAddress: string,
@@ -1760,7 +1768,8 @@ export function buildToolConfig(
     policyTemplateAddress: config.policyTemplateAddress,
     policyTemplatePublisher: config.policyTemplatePublisher,
     aiBirthcertVerifiedTemplateId: config.aiBirthcertVerifiedTemplateId,
-    oid4vpBaseUrl: config.oid4vpBaseUrl,
+    // Only an AVG the operator set is a pin; the network default never is (the proof request and the registry decide).
+    ...(config.verifierPin ? { verifierPin: config.verifierPin } : {}),
   }
 }
 
@@ -2278,7 +2287,7 @@ async function main(): Promise<void> {
   // pay_and_fetch: fetch → on 402, pay → retry. Built in orchestrator/pay.ts so it can be tested.
   const payer: PayFetch = createPayer({
     pay,
-    resolveSymbol,
+    resolveAsset: (asset) => resolveAssetInfo(asset, contractQuery),
     fetchFn: (url, init) => fetch(url, init),
     refuseUrl: policyWriteUrlRefusal(config.policyWriteUrl),
   })
@@ -2294,8 +2303,8 @@ async function main(): Promise<void> {
   const zidResolver = new ZidResolverClient(config.zidResolverBaseUrl)
   const resolveIssuerKeys = (vc: unknown) => resolveIssuerProofKeys(vc, zidResolver)
 
-  // Per-request X401Wallet bound to the client's held VC. oid4vpBaseUrl is an optional
-  // override — when unset, the x401 SDK derives it from `network` itself.
+  // Per-request X401Wallet bound to the client's held VC, presenting to the AVG prove_identity checked against the registry
+  // card for that request; the configured oid4vpBaseUrl is only the fallback for a wallet built without one.
   // OID4VP submit wallet-auth (verifier's WalletAuthenticationFilter): the holder signs their
   // own address (UTF-8) — same message-signing scheme as MBI /vp/ext/*. Sent as
   // X-Wallet-Public-Key / X-Wallet-Signed-Data on POST /v1/presentation/submit.
@@ -2308,7 +2317,7 @@ async function main(): Promise<void> {
   // two wallet processes sharing this state directory cannot lose each other's claims.
   const answeredChallenges = createFsPresentedNonceStore(join(config.stateDir, 'presented-nonces'))
 
-  // The factory (x401-wallet-factory.ts) adds the audience (the configured verifier's origin) and the answered-challenges store.
+  // The factory (x401-wallet-factory.ts) adds the audience (the origin of the AVG presented to) and the answered-challenges store.
   const makeWallet = createX401WalletFactory({
     config,
     mbi,
@@ -2366,8 +2375,9 @@ async function main(): Promise<void> {
   const deps: ToolDeps = {
     config: buildToolConfig(config, holderDid, zetrixAddress, encodePublicKey(publicKeyHex)),
     makeWallet,
-    // Reads each proof request before the proof is built, so the owner is asked before personal claims are shared.
-    avgPresentation: avgPresentationClientFor(config),
+    // Reads each proof request at the AVG it names, before the proof is built: the service did:zid for the registry check, and
+    // the claims, so the owner is asked before personal claims are shared.
+    avgPresentationFor: avgPresentationClientAt,
     payer,
     subscribeDeps: {
       mbi,
@@ -2444,7 +2454,8 @@ async function main(): Promise<void> {
     preflightTokenDeps: buildPreflightTokenDeps(config.network, contractQuery, readPolicyVocabulary),
     queryContract: (input: ContractQueryInput): Promise<ContractQueryResult> => runContractQuery(input, contractQuery),
     queryTokenBalance,
-    // search_registry / get_registry_entry: the registry's public read routes only, no key.
+    // search_registry / get_registry_entry, and prove_identity's AVG check (a service card by did:zid): the registry's public
+    // read routes only, no key. Its address comes from config, never from a proof request.
     registry: { baseUrl: config.registryBaseUrl, get: (url, init) => fetch(url, init) },
     // Read-only, for credential_preflight's cap headroom. Preflight only ever prices credentials,
     // so it must report against the issuance cap — the same map payForCredential enforces, or
@@ -2479,7 +2490,8 @@ async function main(): Promise<void> {
       verifiedTemplateId: config.aiBirthcertVerifiedTemplateId,
     }),
   }
-  const tools = createTools(deps) as unknown as Record<string, (a: unknown) => Promise<unknown> | unknown>
+  // A call carrying an input its tool does not declare is refused before the tool runs, so nothing is sent or paid.
+  const tools = refuseUndeclaredInputs(createTools(deps) as unknown as Record<string, (a: unknown) => Promise<unknown> | unknown>, buildToolList())
 
   const server = new Server({ name: 'agentic-wallet-mcp', version: packageVersion }, { capabilities: { tools: {} } })
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: buildToolList() }))

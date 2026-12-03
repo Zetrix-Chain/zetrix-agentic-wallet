@@ -83,10 +83,13 @@ export interface SsivcSessionRequestBody {
   agentName: string
   id?: string
   agentPurpose?: string
-  evidenceAssuranceLevel?: string
-  ownerType?: string
-  ownerVerified?: string
   ownerReference?: string
+  /**
+   * Set (always `true`) only when the owner agreed to replace a Verified AI Birthcert they already hold.
+   * Signed like every other field. `ownerType`, `ownerVerified` and `evidenceAssuranceLevel` are deliberately absent:
+   * SSIVC sets them (`ownerType` as the issuer, the other two from the identity check), so the wallet never sends them.
+   */
+  replacing?: true
 }
 
 /** The raw x402 wire envelope from a phase-1 402 — not the SSIVC ResponseWrapper. */
@@ -104,6 +107,8 @@ export interface SsivcQuoteRequestBody {
   address: string
   timestamp: string
   ownerReference: string
+  /** Set (always `true`) only when the price asked is for a replacement of a held cert. Signed like the other fields. */
+  replacing?: true
   signedData: string
 }
 

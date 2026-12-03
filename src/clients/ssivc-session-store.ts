@@ -28,9 +28,13 @@ export interface StoredSsivcSession {
    * here and both are correct.
    */
   agentPurpose?: string
-  evidenceAssuranceLevel?: string
   ownerType?: string
-  ownerVerified?: string
+  /**
+   * `true` when this session replaces a cert the owner already held and agreed to replace. Kept with the record so a
+   * replayed receipt is sent as the same replacement it was paid for. A record written by an older wallet may still carry
+   * `ownerVerified` / `evidenceAssuranceLevel`; they are read past and never sent again (SSIVC sets them).
+   */
+  replacing?: true
   /**
    * The `holderDid` this session was created under. This file is NOT
    * itself scoped per holder (unlike the VC cache, which is keyed under a per-holder directory) and
@@ -73,9 +77,8 @@ function isStoredSessionShape(value: unknown): value is StoredSsivcSession {
     typeof v.verificationUrl === 'string' &&
     typeof v.paymentReceipt === 'string' &&
     isAbsentOrString(v.agentPurpose) &&
-    isAbsentOrString(v.evidenceAssuranceLevel) &&
     isAbsentOrString(v.ownerType) &&
-    isAbsentOrString(v.ownerVerified) &&
+    (v.replacing === undefined || v.replacing === true) &&
     isAbsentOrString(v.holderDid)
   )
 }

@@ -2,7 +2,9 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { WalletBeClient, WalletBeError } from '../clients/wallet-be-client'
 
 const c = new WalletBeClient('https://wallet-be.test/')
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 function okJson(body: unknown) {
   return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) }

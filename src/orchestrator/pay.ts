@@ -11,6 +11,7 @@
 import { PaymentReadinessError, type PaymentShortfall } from '../payment-readiness.js'
 import { describePolicyRefusal, policyRefusalFlags, toPaymentPolicyError } from '../policy-refusal.js'
 import type { PayRequirement } from '../clients/mbi-client.js'
+import { formatHumanAmount, type TokenInfo } from '../clients/token-info-client.js'
 
 export interface PayRequest {
   url: string
@@ -51,8 +52,11 @@ export function payAndFetch(payer: PayFetch, req: PayRequest): Promise<PayResult
 export interface PayerDeps {
   /** Builds the X-PAYMENT header for one accept — the capped payer. Signing happens inside it. */
   pay: (accept: PayRequirement) => Promise<string>
-  /** The real token symbol for an `asset` (a ZTP20 contract address), for the result. */
-  resolveSymbol: (asset: string) => Promise<string>
+  /**
+   * The real token symbol and decimals for an `asset` (a ZTP20 contract address, or "ZTX"), for the result. Must not throw:
+   * an unreadable token comes back with `decimalsReadable: false` (see token-info-client.ts `resolveAssetInfo`).
+   */
+  resolveAsset: (asset: string) => Promise<TokenInfo>
   fetchFn: typeof fetch
   /**
    * Returns a reason to refuse this URL outright, or undefined. Used to keep `pay_and_fetch` from paying the policy-write
@@ -116,10 +120,22 @@ export function createPayer(deps: PayerDeps): PayFetch {
     const retry = await deps.fetchFn(req.url, { ...init, headers: { ...(req.headers ?? {}), 'x-payment': xPayment } })
     // Report the real token symbol (resolved from the ZTP20 contract's contractInfo),
     // not the raw contract address the 402 challenge carries in `asset`.
-    const asset = await deps.resolveSymbol(String(accept.asset ?? ''))
+    const info = await deps.resolveAsset(String(accept.asset ?? ''))
+    const amountPaid = String(accept.maxAmountRequired ?? '')
     return {
       status: retry.status, body: await retry.text(), paymentMade: true,
-      amountPaid: String(accept.maxAmountRequired ?? ''), amountPaidHuman: '', asset,
+      amountPaid, amountPaidHuman: humanAmountPaid(amountPaid, info), asset: info.symbol,
     }
   }
+}
+
+/**
+ * The amount paid as the user would read it: whole tokens with the symbol ("0.0001 JMYR"), the same rendering as
+ * wallet_status's `display`. When the token's decimals cannot be read, the raw count is labelled as base units rather
+ * than shown bare, since a bare count beside a ticker reads as whole tokens. Never empty after a payment.
+ */
+export function humanAmountPaid(raw: string, info: TokenInfo): string {
+  const label = info.symbol || '(unknown asset)'
+  if (!info.decimalsReadable) return `${raw} base units of ${label}`
+  return `${formatHumanAmount(raw, info.decimals)} ${label}`
 }

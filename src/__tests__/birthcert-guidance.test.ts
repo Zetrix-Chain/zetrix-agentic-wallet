@@ -10,7 +10,9 @@ import { aiBirthcertChoice } from '../orchestrator/birthcert-choice'
 function tool(name: string) {
   const t = buildToolList().find((x) => x.name === name)
   if (!t) throw new Error('no such tool: ' + name)
-  return t as { description: string; inputSchema: { properties: Record<string, { description?: string }> } }
+  // The guidance tests read inputs by name, so view this tool's properties as a record of described inputs.
+  const properties = t.inputSchema.properties as Record<string, { description?: string }>
+  return { description: t.description, inputSchema: { properties } }
 }
 
 const readDoc = (...parts: string[]) => readFileSync(join(__dirname, '..', '..', ...parts), 'utf8').replace(/\r\n/g, '\n')

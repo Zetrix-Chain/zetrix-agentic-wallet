@@ -100,7 +100,7 @@ export function renderToolReference(tools: ToolDefinition[]): string {
     '',
     '<!-- Generated from the tool definitions in `src/index.ts` (`buildToolList`) by `npm run docs:tools`. Do not edit by hand: a test fails when this file is stale. -->',
     '',
-    `The wallet registers **${tools.length} tools**. The description of each is the text an agent reads, shown here in full; the inputs are the JSON Schema each tool declares, with the fields of a nested object on rows of their own (\`parent.child\`, or \`list[].field\` for the objects in a list).`,
+    `The wallet registers **${tools.length} tools**. The description of each is the text an agent reads, shown here in full; the inputs are the JSON Schema each tool declares, with the fields of a nested object on rows of their own (\`parent.child\`, or \`list[].field\` for the objects in a list). A call carrying an input its tool does not list is refused before anything is sent, signed or paid.`,
     '',
     '| Tool | Summary |',
     '|---|---|',

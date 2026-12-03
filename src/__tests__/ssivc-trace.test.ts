@@ -36,11 +36,12 @@ const ok200 = {
   data: { sessionId: 's-1', verification_url: 'https://zvg.test/verify/tok', expiresAt: '2026-08-17T09:15:00+00:00' },
 }
 
-let stderr: ReturnType<typeof vi.spyOn>
+const spyOnStderr = () => vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+let stderr: ReturnType<typeof spyOnStderr>
 const written = (): string => stderr.mock.calls.map((c) => String(c[0])).join('')
 
 beforeEach(() => {
-  stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+  stderr = spyOnStderr()
 })
 afterEach(() => {
   stderr.mockRestore()

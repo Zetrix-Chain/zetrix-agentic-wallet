@@ -694,7 +694,9 @@ describe('subscribeAndIssue', () => {
     })
   })
 
-  it('ignores an expired cached VC and pays + issues fresh, overwriting the stale cache entry', async () => {
+  // An expired cached VC is replaced only once the owner confirmed it (forceReissue + its exact
+  // id); before, it was reissued over silently. Unconfirmed, it now stops and asks: issuance-owner-fields-and-replacement.test.ts.
+  it('replaces a confirmed expired cached VC: pays + issues fresh, overwriting the stale cache entry', async () => {
     const mbi = {
       applyChallenge: vi.fn().mockResolvedValue({ x402Version: 2, accepts: [accept], paymentId: 'pid-1' }),
       applySettle: vi.fn().mockResolvedValue({ vcId: 'did:zid:vc', txHash: '0xnew', verifiableCredential: { id: 'vc', validUntil: '2027-01-01T00:00:00Z' } }),
@@ -707,7 +709,10 @@ describe('subscribeAndIssue', () => {
     }
     const cache = { get: vi.fn().mockResolvedValue(expiredCached), set: vi.fn().mockResolvedValue(undefined), list: vi.fn() }
 
-    const out = await subscribeConfirmed({ mbi, sign, pay, resolveSymbol, holderDid, cache }, opts)
+    const out = await subscribeConfirmed(
+      { mbi, sign, pay, resolveSymbol, holderDid, cache },
+      { ...opts, forceReissue: true, confirmReplaceExistingVc: 'stale' }, // no vcId cached: the VC's own id names it
+    )
 
     expect(pay).toHaveBeenCalled()
     expect(out.issued).toBe(true)
@@ -903,9 +908,9 @@ describe('subscribeAndIssue', () => {
     expect(outWithConfirm.issued).toBe(false)
   })
 
-  // APP-M02 (round-2 review): forceReissue must still be a no-op against an expired or empty
-  // cache — pays fresh exactly as it always did with no cached VC to protect.
-  it('forceReissue against an EXPIRED cache entry still pays fresh and overwrites the cache (APP-M02)', async () => {
+  // APP-M02 (round-2 review): forceReissue must still be a no-op against an empty cache. Since then an EXPIRED entry is
+  // now protected like a valid one, so it pays fresh only with the exact id confirmed too.
+  it('forceReissue + the exact id against an EXPIRED cache entry pays fresh and overwrites the cache (APP-M02)', async () => {
     const mbi = {
       applyChallenge: vi.fn().mockResolvedValue({ x402Version: 2, accepts: [accept], paymentId: 'pid-1' }),
       applySettle: vi.fn().mockResolvedValue({ vcId: 'did:zid:vc-new', txHash: '0xnew', verifiableCredential: { id: 'fresh-vc' } }),
@@ -918,7 +923,7 @@ describe('subscribeAndIssue', () => {
     }
     const cache = { get: vi.fn().mockResolvedValue(expiredCached), set: vi.fn().mockResolvedValue(undefined), list: vi.fn() }
 
-    const out = await subscribeConfirmed({ mbi, sign, pay, holderDid, cache }, { ...opts, forceReissue: true })
+    const out = await subscribeConfirmed({ mbi, sign, pay, holderDid, cache }, { ...opts, forceReissue: true, confirmReplaceExistingVc: 'did:zid:vc-old' })
 
     expect(pay).toHaveBeenCalled()
     expect(out).toMatchObject({ issued: true, vc: { id: 'fresh-vc' } })
@@ -1282,7 +1287,7 @@ describe('subscribeAndIssue — VC pass image (extraData.vcPassBase64 from /v1/v
         store.set(entry.vcId, entry)
       }),
       filePathFor: (vcId: string) => `/quarantine/${vcId}`,
-      withLock: vi.fn((vcId: string, fn: () => Promise<unknown>) => {
+      withLock: <T>(vcId: string, fn: () => Promise<T>): Promise<T> => {
         const previous = locks.get(vcId) ?? Promise.resolve()
         const next = previous.then(fn, fn)
         locks.set(
@@ -1290,7 +1295,7 @@ describe('subscribeAndIssue — VC pass image (extraData.vcPassBase64 from /v1/v
           next.catch(() => undefined),
         )
         return next
-      }),
+      },
     }
   }
 

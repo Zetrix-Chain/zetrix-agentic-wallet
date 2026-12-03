@@ -50,8 +50,10 @@ describe('wallet_status and the public key', () => {
     expect('publicKey' in buildToolConfig(base, 'did:zid:me', 'ZTX3me', encodePublicKey('nonsense'))).toBe(false)
   })
 
-  it('buildToolConfig carries the verifier address, so prove_identity guards against the same verifier the client presents to', () => {
-    const base = { network: 'zetrix:testnet', oid4vpBaseUrl: 'https://avg.example/api' } as Parameters<typeof buildToolConfig>[0]
-    expect(buildToolConfig(base, 'did:zid:me', 'ZTX3me').oid4vpBaseUrl).toBe('https://avg.example/api')
+  it('buildToolConfig carries the operator-set AVG pin to prove_identity, and no pin when none was set', () => {
+    const base = { network: 'zetrix:testnet', verifierPin: 'https://avg.example/api' } as Parameters<typeof buildToolConfig>[0]
+    expect(buildToolConfig(base, 'did:zid:me', 'ZTX3me').verifierPin).toBe('https://avg.example/api')
+    const unpinned = { network: 'zetrix:testnet' } as Parameters<typeof buildToolConfig>[0]
+    expect('verifierPin' in buildToolConfig(unpinned, 'did:zid:me', 'ZTX3me')).toBe(false)
   })
 })

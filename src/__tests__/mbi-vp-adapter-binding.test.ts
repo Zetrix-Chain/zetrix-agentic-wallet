@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, type Mock } from 'vitest'
 import { MbiVpAdapter } from '../clients/mbi-vp-adapter'
 import type { PresentedNonceStore } from '../clients/presented-nonce-store'
 
@@ -31,12 +31,12 @@ function makeStore(): PresentedNonceStore & { claimed: Set<string>; released: st
   }
 }
 
-function adapter(opts: { mbi?: ReturnType<typeof makeMbi>; present?: Record<string, unknown>; store?: PresentedNonceStore; signHexBlob?: ReturnType<typeof vi.fn> } = {}) {
+function adapter(opts: { mbi?: ReturnType<typeof makeMbi>; present?: Record<string, unknown>; store?: PresentedNonceStore; signHexBlob?: Mock } = {}) {
   const mbi = opts.mbi ?? makeMbi()
   const signHexBlob = opts.signHexBlob ?? vi.fn().mockResolvedValue({ signBlob: 'sig', publicKey: 'edpk' })
   const signMessage = vi.fn().mockResolvedValue({ signBlob: 'as', publicKey: 'apk' })
   const resolveIssuerKeys = vi.fn().mockResolvedValue({ bbsPublicKey: 'bbs', ed25519PublicKey: 'ed' })
-  const a = new MbiVpAdapter(mbi as never, signHexBlob, signMessage, resolveIssuerKeys, { vc: { id: 'vc-1' }, revealAttribute: [], ...(opts.present ?? {}) }, opts.store)
+  const a = new MbiVpAdapter(mbi as never, signHexBlob, signMessage, resolveIssuerKeys, { vc: { id: 'vc-1' }, revealAttribute: ['agentName'], ...(opts.present ?? {}) }, opts.store)
   return { a, mbi, signHexBlob }
 }
 
@@ -48,7 +48,7 @@ describe('MbiVpAdapter binds the presentation to the verifier session', () => {
 
     await a.createVp(input('session-nonce-1'))
 
-    expect(mbi.createVp.mock.calls[0][0]).toEqual({ vc: { id: 'vc-1' }, revealAttributes: [], nonce: 'session-nonce-1', audience: AUDIENCE })
+    expect(mbi.createVp.mock.calls[0][0]).toEqual({ vc: { id: 'vc-1' }, revealAttributes: ['agentName'], nonce: 'session-nonce-1', audience: AUDIENCE })
   })
 
   it('sends the nonce alone when the challenge named no usable verifier', async () => {
@@ -66,7 +66,7 @@ describe('MbiVpAdapter binds the presentation to the verifier session', () => {
 
     await a.createVp(input(''))
 
-    expect(mbi.createVp.mock.calls[0][0]).toEqual({ vc: { id: 'vc-1' }, revealAttributes: [] })
+    expect(mbi.createVp.mock.calls[0][0]).toEqual({ vc: { id: 'vc-1' }, revealAttributes: ['agentName'] })
   })
 
   it('still returns the finished VP and the issuer keys, as before', async () => {
@@ -180,7 +180,7 @@ describe('a challenge is answered once', () => {
     await a.createVp(input('nonce-1'))
     await a.createVp(input('nonce-1'))
 
-    for (const call of mbi.createVp.mock.calls) expect(call[0]).toEqual({ vc: { id: 'vc-1' }, revealAttributes: [] })
+    for (const call of mbi.createVp.mock.calls) expect(call[0]).toEqual({ vc: { id: 'vc-1' }, revealAttributes: ['agentName'] })
     expect(store.claimed.size).toBe(0)
   })
 

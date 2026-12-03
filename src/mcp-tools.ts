@@ -36,9 +36,10 @@ import type { VcPresentInput } from './clients/mbi-vp-adapter.js'
 import { proveIdentity } from './orchestrator/prove.js'
 import { selectPresentableCredential } from './orchestrator/present-credential.js'
 import { ProveRefusal } from './orchestrator/prove-refusal.js'
-import { assertChallengeTargetsVerifier, challengeRequestId, verifierOrigin } from './x401-audience.js'
+import { originOf, proofRequestTarget } from './x401-audience.js'
 import { isExpiredRequestError, PROOF_REQUEST_EXPIRED_MESSAGE, type AvgPresentationClient } from './clients/avg-presentation-client.js'
-import { consentIdFor, consentQuestion, disclosedClaims, displayServiceName, personalClaims, revealSetFor } from './orchestrator/disclosure-consent.js'
+import { consentIdFor, consentQuestion, disclosedClaims, displayServiceName, personalClaims, revealSetFor, withOwnerIdType } from './orchestrator/disclosure-consent.js'
+import { proofRevealList } from './orchestrator/default-claims.js'
 import {
   credentialId,
   describeCredentialStatus,
@@ -49,10 +50,13 @@ import {
 import { payAndFetch, type PayFetch, type PayRequest } from './orchestrator/pay.js'
 import {
   checkSearchInput,
+  createServiceCardLookup,
   describeRegistryUnavailable,
   readRegistryEntry,
   searchRegistry,
   type HttpGet as RegistryHttpGet,
+  type ServiceCard,
+  type ServiceCardLookup,
 } from './clients/registry-client.js'
 
 const REGISTRY_NOT_CONFIGURED_ERROR = 'The Zetrix Registry is not configured for this wallet, so services cannot be searched.'
@@ -94,6 +98,18 @@ function unclearBirthcertIssue(name: string): SubscribeResult {
   return { issued: false, reason: `${unclearBirthcertKind(name)} Nothing was paid.`, nextStep: 'follow_message' }
 }
 
+/** credential_preflight's answer to a missing or non-string `credential`: a blocker, nothing priced. */
+function invalidPreflightInput(credential: unknown, blocker: string): PreflightResult {
+  return {
+    credential: typeof credential === 'string' ? credential : '',
+    ready: false,
+    balances: [],
+    blockers: [blocker],
+    notChecked: [],
+    nextStep: 'resolve_blockers',
+  }
+}
+
 /** credential_preflight's answer to an unclear name: a blocker, nothing priced. */
 function unclearBirthcertPreflight(name: string): PreflightResult {
   return { credential: name, ready: false, balances: [], blockers: [unclearBirthcertKind(name)], notChecked: [], nextStep: 'resolve_blockers' }
@@ -106,6 +122,7 @@ import type {
   ClearStuckPaymentReceiptInput,
   ClearStuckPaymentReceiptResult,
 } from './orchestrator/verify-ai-birthcert.js'
+import { missingNameInput, PREFLIGHT_CREDENTIAL_ACCEPTS, TEMPLATE_ID_ACCEPTS } from './required-input.js'
 import { credentialPreflight, VERIFIED_AI_BIRTHCERT, type PreflightInput, type PreflightResult } from './orchestrator/preflight.js'
 import { isSponsored } from './accept-selection.js'
 import type { ContractQuery } from './clients/token-info-client.js'
@@ -135,7 +152,7 @@ import {
 import { transferToken, type TransferDeps, type TransferOpts } from './orchestrator/transfer.js'
 import { describeAttributes, type VerificationLinkInput, type VerificationLinkResult } from './orchestrator/verification-qr.js'
 import { defaultRevealFor, type VerifiableCredentialKind } from './default-reveal.js'
-import { revealablePaths } from './clients/mbi-vp-adapter.js'
+import { revealablePaths, unresolvedRevealPaths } from './clients/mbi-vp-adapter.js'
 
 /** The most credentials wallet_status asks MBI about in one call; a longer client-supplied list is not checked past this. */
 const MAX_STATUS_CHECKS = 10
@@ -155,16 +172,24 @@ export interface ToolDeps {
     policyTemplatePublisher?: string
     /** The Verified AI Birthcert's templateId; undefined on a network where it is not confirmed. create_verification_qr prefers a credential of this template. */
     aiBirthcertVerifiedTemplateId?: string
-    /** The verifier prove_identity presents to (the verification gateway when configured); unset means the network default. */
-    oid4vpBaseUrl?: string
+    /**
+     * The optional AVG pin: AVG_BASE_URL (else OID4VP_BASE_URL) as the operator set it, never the network default. When set,
+     * prove_identity accepts only a proof request naming this AVG, and the registry check still applies. Unset: the AVG the
+     * proof request names, accepted only when it is the AVG on the service's registry card.
+     */
+    verifierPin?: string
   }
-  /** Builds a per-request X401Wallet bound to the client-supplied VC. */
-  makeWallet: (present: VcPresentInput) => X401Wallet
   /**
-   * Reads what a proof request asks for (claims, service name) before any proof is built, and cancels one the owner refused.
-   * Wired in production whenever the verifier address resolves; without it prove_identity cannot ask the owner and presents as before.
+   * Builds a per-request X401Wallet bound to the client-supplied VC, presenting to `verifierBaseUrl`: the AVG the proof request
+   * names, after it has been checked against the service's registry card. Its origin is the VP audience.
    */
-  avgPresentation?: AvgPresentationClient
+  makeWallet: (present: VcPresentInput, verifierBaseUrl: string) => X401Wallet
+  /**
+   * The client for the AVG at a base URL: reads what a proof request asks for (claims, service did:zid and name) before any proof
+   * is built, and cancels one the owner refused. Wired in production; without it prove_identity refuses (it cannot check the AVG
+   * or ask the owner).
+   */
+  avgPresentationFor?: (baseUrl: string) => AvgPresentationClient
   payer: PayFetch
   subscribeDeps: SubscribeDeps
   /** Optional chain-balance reader (e.g. via the connected zetrix-testnet MCP). */
@@ -187,8 +212,12 @@ export interface ToolDeps {
   chainQuery: ContractQuery
   /** Read-only contract/account query, backing the query_contract tool. */
   queryContract: (input: ContractQueryInput) => Promise<ContractQueryResult>
-  /** The Zetrix Registry, backing search_registry and get_registry_entry. Absent: both report it is not configured. */
-  registry?: { baseUrl: string; get: RegistryHttpGet; timeoutMs?: number }
+  /**
+   * The Zetrix Registry, backing search_registry, get_registry_entry and prove_identity's AVG check (a service card by did:zid,
+   * cached for `cardCacheTtlMs`, a minute by default). Absent: the two search tools report it is not configured, and
+   * prove_identity refuses with REGISTRY_UNAVAILABLE.
+   */
+  registry?: { baseUrl: string; get: RegistryHttpGet; timeoutMs?: number; cardCacheTtlMs?: number; now?: () => number }
   /**
    * Deps for the transfer_token tool. Optional: omit to leave the server unable to move funds at
    * all, which is the safe default for a deployment that only needs identity + x402.
@@ -298,7 +327,7 @@ export interface ProveIdentityInput {
   proofRequest: string
   /** Client-held VC to present. Omit to use the single valid cached VC, if there is exactly one. */
   vc?: unknown
-  /** Dotted disclosure paths; omit to reveal everything. */
+  /** Dotted disclosure paths; omit to reveal what the verifier's query names, or the credential's default claims when it names none. */
   revealAttribute?: string[]
   /**
    * Optional issuer BBS+/Ed25519 keys, to bypass the ZID resolver when it's unreachable
@@ -335,7 +364,58 @@ const AI_BIRTHCERT_NOT_CONFIGURED_ERROR =
   'AI Birthcert verification is not configured on this wallet: verifyAiBirthcert was not wired at all, ' +
   'which the live wallet never does (both networks have a built-in SSIVC host).'
 
+/**
+ * The trust step of prove_identity: the service's registry card, returned only when it names `avgOrigin`, the AVG the
+ * proof request named and the definition was read from. Every other outcome is a refusal, and none of them guesses an address.
+ */
+async function trustedServiceCard(
+  lookup: ((didZid: string) => Promise<ServiceCardLookup>) | undefined,
+  avgOrigin: string,
+  serviceDid: string | undefined,
+): Promise<ServiceCard> {
+  const tail = 'Nothing was presented. Tell the user; do not retry.'
+  if (!lookup) {
+    throw new ProveRefusal('REGISTRY_UNAVAILABLE', `The Zetrix Registry is not configured for this wallet, so the verifier cannot be checked. ${tail}`)
+  }
+  if (serviceDid === undefined) {
+    throw new ProveRefusal('SERVICE_NOT_LISTED', `The verifier at ${avgOrigin} did not say which service sent this proof request, so it cannot be checked in the Zetrix Registry. ${tail}`)
+  }
+  const read = await lookup(serviceDid)
+  if (!read.available) {
+    throw new ProveRefusal(
+      'REGISTRY_UNAVAILABLE',
+      `The Zetrix Registry could not be read (${read.detail}), so the verifier cannot be checked. Nothing was presented and no verifier address was guessed. Try again later.`,
+    )
+  }
+  if (!read.found) {
+    const why = read.reason === 'not_active' ? `is not listed (${read.listingState})` : 'is not in the Zetrix Registry'
+    throw new ProveRefusal('SERVICE_NOT_LISTED', `The service that sent this proof request ${why}. ${tail}`)
+  }
+  const service = displayServiceName(read.card.name)
+  if (read.card.avgOrigin === null) {
+    throw new ProveRefusal('SERVICE_NOT_LISTED', `The Zetrix Registry card for ${service} names no verification gateway. ${tail}`)
+  }
+  if (read.card.avgOrigin !== avgOrigin) {
+    throw new ProveRefusal(
+      'UNTRUSTED_VERIFIER',
+      `This proof request asks for a proof to be sent to ${avgOrigin}, but the Zetrix Registry lists ${read.card.avgOrigin} as the verifier for ${service}. ${tail}`,
+    )
+  }
+  return read.card
+}
+
 export function createTools(deps: ToolDeps) {
+  // prove_identity's registry check, with its short card cache, built once so the cache outlives a single call.
+  const lookupServiceCard = deps.registry
+    ? createServiceCardLookup({
+        baseUrl: deps.registry.baseUrl,
+        get: deps.registry.get,
+        timeoutMs: deps.registry.timeoutMs,
+        ttlMs: deps.registry.cardCacheTtlMs,
+        now: deps.registry.now,
+        network: deps.config.network,
+      })
+    : undefined
   // Named rather than returned inline so credential_preflight can reuse get_template_schema's
   // template resolution and chain read rather than re-implementing them.
   const tools = {
@@ -373,10 +453,17 @@ export function createTools(deps: ToolDeps) {
     },
 
     async prove_identity(input: ProveIdentityInput) {
-      // 1. The challenge must be aimed at the verifier in this wallet's own config. The origin is always resolvable once the
-      //    client derives its network default; if it ever is not, the client's own same-origin submit check still applies.
-      const origin = verifierOrigin(deps.config)
-      if (origin !== undefined) assertChallengeTargetsVerifier(input.proofRequest, origin)
+      // 1. The AVG the proof request names, read from the header (only its form is checked here: INVALID_PROOF_REQUEST, which
+      //    includes a private or link-local IP literal, and a loopback host on mainnet, so the preview below never reaches one).
+      //    With a pin configured, no other AVG is even contacted.
+      const target = proofRequestTarget(input.proofRequest, deps.config.network)
+      if (deps.config.verifierPin !== undefined && originOf(deps.config.verifierPin) !== target.avgOrigin) {
+        throw new ProveRefusal(
+          'UNTRUSTED_VERIFIER',
+          `This proof request asks for a proof to be sent to ${target.avgOrigin}, but this wallet is pinned to another verifier. ` +
+            'Nothing was presented. Tell the user; do not retry.',
+        )
+      }
 
       // 2. Only the Verified AI Birthcert is presented, from the cache or as passed; never a Basic one, never an expired one.
       const verifiedTemplateId = deps.config.aiBirthcertVerifiedTemplateId
@@ -387,7 +474,18 @@ export function createTools(deps: ToolDeps) {
       const cache = deps.cache ?? { get: async () => null, set: async () => {}, list: async () => [] }
       const { vc } = await selectPresentableCredential({ cache, verifiedTemplateId: verifiedTemplateId ?? '', explicitVc: input.vc })
 
-      // 3. Revocation is checked before presenting: a revoked credential is refused. An unknown answer (MBI slow or down) is a
+      // 3. The AVG must be the one on the service's registry card. The definition is read from the AVG the request named
+      //    (a harmless GET: it carries the service's did:zid, which the header does not), the service is looked up in the registry
+      //    by that did:zid, and the request is refused unless the card names this AVG. All before the revocation check, the
+      //    owner's question or any VP. Fail closed: without a way to read the request, nothing is presented.
+      if (!deps.avgPresentationFor) {
+        throw new Error('prove_identity cannot read the proof request at the verifier, so it cannot ask the owner first or check the verifier. Nothing was presented.')
+      }
+      const avg = deps.avgPresentationFor(target.avgBaseUrl)
+      const preview = await avg.preview(target.requestId)
+      const serviceCard = await trustedServiceCard(lookupServiceCard, target.avgOrigin, preview.serviceDid)
+
+      // 4. Revocation is checked before presenting: a revoked credential is refused. An unknown answer (MBI slow or down) is a
       //    warning and the proof is still made, since the verifier checks revocation on chain itself and refuses if unsure.
       const status = deps.credentialStatus ? await deps.credentialStatus(vc) : undefined
       if (status?.state === 'revoked') {
@@ -397,18 +495,20 @@ export function createTools(deps: ToolDeps) {
         )
       }
 
-      // 4. The owner is asked before any personal claim is shared. The verifier's request is read first (claims, service name);
-      //    the default claims go without asking, anything else waits for a yes bound to this request. A no stops here.
-      //    Fail closed: without a way to read the request first, nothing is presented.
-      if (!deps.avgPresentation) {
-        throw new Error('prove_identity cannot read the proof request at the verifier, so it cannot ask the owner first. Nothing was presented.')
-      }
+      // 5. The owner is asked before any personal claim is shared, about the request read in step 3 and the service as the
+      //    registry card names it. The default claims go without asking, anything else waits for a yes bound to this request.
+      //    A no stops here.
       let revealAttribute: string[]
       {
-        const requestId = challengeRequestId(input.proofRequest)
-        const preview = await deps.avgPresentation.preview(requestId)
-        const service = displayServiceName(preview.serviceName)
-        const revealOpts = { credentialQuery: preview.credentialQuery, vc, revealAttribute: input.revealAttribute }
+        const requestId = target.requestId
+        const service = displayServiceName(serviceCard.name)
+        // Never an empty list, which MBI reads as "reveal all": a query naming no claims gets the credential's default claims.
+        const revealOpts = {
+          credentialQuery: preview.credentialQuery,
+          vc,
+          revealAttribute: proofRevealList({ credentialQuery: preview.credentialQuery, vc, revealAttribute: input.revealAttribute, network: deps.config.network }),
+          network: deps.config.network,
+        }
         // Built from this preview and passed to the wallet as is, so the proof reveals exactly what the owner was asked about
         // even if the x401 client's own fetch of the request were to come back different.
         revealAttribute = revealSetFor(revealOpts)
@@ -416,7 +516,7 @@ export function createTools(deps: ToolDeps) {
         const personal = personalClaims(disclosed)
 
         if (input.ownerConsent?.approved === false) {
-          const cancelled = await deps.avgPresentation.abort(requestId, preview.state)
+          const cancelled = await avg.abort(requestId, preview.state)
           throw new ProveRefusal(
             'DISCLOSURE_DECLINED',
             `The owner declined to share these details with ${service}, so no proof was made. ` +
@@ -445,12 +545,16 @@ export function createTools(deps: ToolDeps) {
         }
       }
 
-      // 5. Present.
-      const wallet = deps.makeWallet({
-        vc,
-        revealAttribute,
-        issuerKeys: input.issuerKeys,
-      })
+      // 6. Present, to the AVG just checked: the x401 client fetches from and submits to it, and its origin is the VP audience.
+      //    A definition whose responseUri is on another origin is still refused by the client (SUBMIT_FAILED).
+      const wallet = deps.makeWallet(
+        {
+          vc,
+          revealAttribute,
+          issuerKeys: input.issuerKeys,
+        },
+        target.avgBaseUrl,
+      )
       let proof
       try {
         proof = await proveIdentity(wallet, input.proofRequest, deps.config.holderDid)
@@ -569,6 +673,20 @@ export function createTools(deps: ToolDeps) {
         revealAttribute = chosenPaths
         revealedByDefault = true
       }
+      // The owner's ID number never goes without its ID type, here as in prove_identity. Only a list of
+      // full attribute paths is paired: anything else (a bare name, a parent, a credential that cannot be read) is passed on
+      // unchanged for createVerificationLink to refuse, so pairing never turns a refused path into an accepted one.
+      if (Array.isArray(revealAttribute) && revealAttribute.length > 0 && revealAttribute.every((p) => typeof p === 'string')) {
+        const unresolved = unresolvedRevealPaths(revealAttribute, vc)
+        if (unresolved !== null && unresolved.length === 0) {
+          try {
+            revealAttribute = withOwnerIdType(revealAttribute, vc, deps.config.network)
+          } catch (e) {
+            if (e instanceof ProveRefusal) return { created: false, reason: `${e.code}: ${e.message}` }
+            throw e
+          }
+        }
+      }
       // Asked at the same time as the link is made; it only warns and never delays or blocks the link.
       const status = deps.credentialStatus ? deps.credentialStatus(vc) : undefined
       const result = await deps.createVerificationLink({
@@ -614,9 +732,18 @@ export function createTools(deps: ToolDeps) {
     },
 
     async subscribe_and_issue(input: SubscribeOpts) {
+      const badTemplateId = missingNameInput('templateId', input.templateId, TEMPLATE_ID_ACCEPTS)
+      if (badTemplateId) return { issued: false, reason: `${badTemplateId} Nothing was paid.`, nextStep: 'follow_message' } satisfies SubscribeResult
       if (aiBirthcertKindOfName(input.templateId) === 'unclear') return unclearBirthcertIssue(input.templateId)
-      if (isVerifiedAiBirthcertName(input.templateId)) {
-        // never issued from a template, and never quietly downgraded to the Basic one.
+      const resolved = resolveTemplateAlias(input.templateId, deps.config.network)
+      const templateId = resolved ?? input.templateId
+      // Never issued from a template, and never quietly downgraded to the Basic one. Checked by its id as well
+      // as by name: a raw template id would otherwise carry owner fields the agent made up to MBI, and
+      // the result would be cached where prove_identity looks for the Verified one.
+      // Compared trimmed and case-folded (review round 2), so neither case nor stray whitespace gets a raw id past it.
+      const sameId = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+      const verifiedTemplateId = deps.config.aiBirthcertVerifiedTemplateId
+      if (isVerifiedAiBirthcertName(input.templateId) || (verifiedTemplateId !== undefined && sameId(templateId, verifiedTemplateId))) {
         return {
           issued: false,
           reason:
@@ -624,8 +751,6 @@ export function createTools(deps: ToolDeps) {
             'request_ai_birthcert_verification for it. For the self-declared Basic AI Birthcert, use the name "AI Birthcert".',
         }
       }
-      const resolved = resolveTemplateAlias(input.templateId, deps.config.network)
-      const templateId = resolved ?? input.templateId
       const attributes = deriveTemplateAttributes(templateId, deps.config.network, input.attributes ?? {})
       const errors = validateTemplateAttributes(templateId, deps.config.network, attributes)
       if (errors.length > 0) {
@@ -671,6 +796,8 @@ export function createTools(deps: ToolDeps) {
      * live: an agent discovered a newly-required attribute only by failing an issuance first.
      */
     async get_template_schema(input: { templateId: string }) {
+      const badTemplateId = missingNameInput('templateId', input.templateId, TEMPLATE_ID_ACCEPTS)
+      if (badTemplateId) return { templateId: input.templateId, error: badTemplateId }
       const resolved = resolveTemplateAlias(input.templateId, deps.config.network)
       const templateId = resolved ?? input.templateId
       if (!/^did:zid:/.test(templateId)) {
@@ -734,6 +861,8 @@ export function createTools(deps: ToolDeps) {
      * sequential dead ends.
      */
     async credential_preflight(rawInput: PreflightInput) {
+      const badCredential = missingNameInput('credential', rawInput.credential, PREFLIGHT_CREDENTIAL_ACCEPTS)
+      if (badCredential) return invalidPreflightInput(rawInput.credential, badCredential)
       if (aiBirthcertKindOfName(rawInput.credential) === 'unclear') return unclearBirthcertPreflight(rawInput.credential)
       // a loose name for the Verified one ("Verified AI Birthcert") is the Verified one, never the Basic template.
       const input = isVerifiedAiBirthcertName(rawInput.credential) ? { ...rawInput, credential: VERIFIED_AI_BIRTHCERT } : rawInput

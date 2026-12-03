@@ -3,7 +3,9 @@ import { createX401WalletFactory, type X401WalletFactoryDeps } from '../x401-wal
 import type { PresentedNonceStore } from '../clients/presented-nonce-store'
 import { fakeAvgFetch, fakeAvgSignedResult } from './helpers/fake-avg'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 /**
  * The per-request x401 wallet, as the server builds it. The wiring used to live inline in `main()`, where dropping the audience
@@ -61,7 +63,7 @@ describe('createX401WalletFactory', () => {
 
   it('binds the presentation to the CONFIGURED verifier: its origin is the audience sent to MBI', async () => {
     const { all, mbi, construct } = deps({ network: 'zetrix:testnet' })
-    createX401WalletFactory(all)({ vc: { id: 'vc-1' }, revealAttribute: [] })
+    createX401WalletFactory(all)({ vc: { id: 'vc-1' }, revealAttribute: ['agentName'] })
 
     await adapterOf(construct).createVp(input('nonce-1'))
 
@@ -70,11 +72,28 @@ describe('createX401WalletFactory', () => {
 
   it('takes the audience from an explicitly configured verifier address when there is one', async () => {
     const { all, mbi, construct } = deps({ oid4vpBaseUrl: 'https://Verifier.Test:8443/api' })
-    createX401WalletFactory(all)({ vc: { id: 'vc-1' }, revealAttribute: [] })
+    createX401WalletFactory(all)({ vc: { id: 'vc-1' }, revealAttribute: ['agentName'] })
 
     await adapterOf(construct).createVp(input('nonce-1'))
 
     expect(mbi.createVp.mock.calls[0][0].audience).toBe('https://verifier.test:8443')
+  })
+
+  // prove_identity passes the AVG the proof request named, once the registry card has confirmed it.
+  it('presents to the per-request AVG when one is passed: it is the client base and its origin the audience, over the config', async () => {
+    const { all, mbi, construct } = deps({ oid4vpBaseUrl: 'https://configured.test' })
+    createX401WalletFactory(all)({ vc: { id: 'vc-1' }, revealAttribute: ['agentName'] }, 'https://AVG-A.test/gw')
+
+    expect(construct.mock.calls[0][0]).toEqual({ oid4vpBaseUrl: 'https://AVG-A.test/gw', network: 'zetrix:testnet' })
+    await adapterOf(construct).createVp(input('nonce-1'))
+    expect(mbi.createVp.mock.calls[0][0].audience).toBe('https://avg-a.test')
+  })
+
+  it('a per-request AVG carries no audience when binding is off', async () => {
+    const { all, mbi, construct } = deps({ bind: false })
+    createX401WalletFactory(all)({ vc: { id: 'vc-1' }, revealAttribute: ['agentName'] }, 'https://avg-a.test')
+    await adapterOf(construct).createVp(input('nonce-1'))
+    expect('audience' in mbi.createVp.mock.calls[0][0]).toBe(false)
   })
 
   it('keeps the caller\'s own input (the credential, the reveal list, the issuer keys)', async () => {
@@ -89,7 +108,7 @@ describe('createX401WalletFactory', () => {
   it('answers a challenge once: the answered-challenges store is the one the adapter uses', async () => {
     const { all, mbi, answered, construct } = deps()
     const make = createX401WalletFactory(all)
-    make({ vc: { id: 'vc-1' }, revealAttribute: [] })
+    make({ vc: { id: 'vc-1' }, revealAttribute: ['agentName'] })
 
     await adapterOf(construct).createVp(input('nonce-1'))
     expect(answered.claimed.has('nonce-1')).toBe(true)
@@ -100,8 +119,8 @@ describe('createX401WalletFactory', () => {
   it('shares that store between the wallets it builds: a second wallet cannot answer what the first did', async () => {
     const { all, mbi, construct } = deps()
     const make = createX401WalletFactory(all)
-    make({ vc: { id: 'vc-1' }, revealAttribute: [] })
-    make({ vc: { id: 'vc-1' }, revealAttribute: [] })
+    make({ vc: { id: 'vc-1' }, revealAttribute: ['agentName'] })
+    make({ vc: { id: 'vc-1' }, revealAttribute: ['agentName'] })
 
     const first = (construct.mock.results[0].value as { d: { vc: { createVp: (i: unknown) => Promise<unknown> } } }).d.vc
     const second = (construct.mock.results[1].value as { d: { vc: { createVp: (i: unknown) => Promise<unknown> } } }).d.vc
@@ -112,7 +131,7 @@ describe('createX401WalletFactory', () => {
 
   it('with binding off (X401_BIND_PRESENTATION=false): no nonce or audience to MBI, and the same challenge may be answered again', async () => {
     const { all, mbi, answered, construct } = deps({ bind: false })
-    createX401WalletFactory(all)({ vc: { id: 'vc-1' }, revealAttribute: [] })
+    createX401WalletFactory(all)({ vc: { id: 'vc-1' }, revealAttribute: ['agentName'] })
 
     await adapterOf(construct).createVp(input('nonce-1'))
     await adapterOf(construct).createVp(input('nonce-1'))
@@ -127,7 +146,7 @@ describe('createX401WalletFactory', () => {
 
   it('leaves the audience out when no usable verifier address can be resolved, but still sends the nonce', async () => {
     const { all, mbi, construct } = deps({ network: 'zetrix:nowhere' })
-    createX401WalletFactory(all)({ vc: { id: 'vc-1' }, revealAttribute: [] })
+    createX401WalletFactory(all)({ vc: { id: 'vc-1' }, revealAttribute: ['agentName'] })
 
     await adapterOf(construct).createVp(input('nonce-1'))
 
@@ -169,7 +188,7 @@ describe('through the real x401 client', () => {
       answered: makeStore(),
     })
 
-    await expect(make({ vc: { id: 'vc-1' }, revealAttribute: [] }).respondToChallenge(header, 'did:zid:h')).rejects.toThrow()
+    await expect(make({ vc: { id: 'vc-1' }, revealAttribute: ['agentName'] }).respondToChallenge(header, 'did:zid:h')).rejects.toThrow()
 
     expect(mbi.createVp.mock.calls[0][0]).toMatchObject({ nonce: 'nonce-1', audience: 'https://verifier.test' })
   })
@@ -187,10 +206,10 @@ describe('through the real x401 client', () => {
       answered: makeStore(),
     })
 
-    await expect(make({ vc: { id: 'vc-1' }, revealAttribute: [] }).respondToChallenge(header, 'did:zid:h')).rejects.toThrow()
+    await expect(make({ vc: { id: 'vc-1' }, revealAttribute: ['agentName'] }).respondToChallenge(header, 'did:zid:h')).rejects.toThrow()
     expect(mbi.createVp).toHaveBeenCalledTimes(1)
 
-    const again = make({ vc: { id: 'vc-1' }, revealAttribute: [] }).respondToChallenge(header, 'did:zid:h')
+    const again = make({ vc: { id: 'vc-1' }, revealAttribute: ['agentName'] }).respondToChallenge(header, 'did:zid:h')
     await expect(again).rejects.toMatchObject({ cause: expect.objectContaining({ message: expect.stringMatching(/already been answered/) }) })
     expect(mbi.createVp).toHaveBeenCalledTimes(1)
   })
@@ -221,7 +240,7 @@ describe('against a stand-in verification gateway', () => {
       answered: makeStore(),
     })
 
-    const pr = await make({ vc: { id: 'vc-1' }, revealAttribute: [] }).respondToChallenge(header, 'did:zid:h')
+    const pr = await make({ vc: { id: 'vc-1' }, revealAttribute: ['agentName'] }).respondToChallenge(header, 'did:zid:h')
 
     expect(avg.calls.length).toBeGreaterThanOrEqual(2)
     for (const url of avg.calls) expect(url.startsWith(`${BASE}/`)).toBe(true)

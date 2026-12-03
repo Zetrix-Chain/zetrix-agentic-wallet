@@ -17,6 +17,7 @@ import {
 } from '../account-resolution'
 import { WalletBeError } from '../clients/wallet-be-client'
 import type { StoredAccount } from '../clients/account-store'
+import { rejectionOf } from './helpers/rejection-of'
 
 const TESTNET = 'zetrix:testnet'
 const MAINNET = 'zetrix:mainnet'
@@ -199,7 +200,7 @@ describe('resolveNetworkAccount', () => {
     put('account.json', legacyAccount)
     const { deps: d } = deps({ [MAINNET]: 'not_provisioned', [TESTNET]: 'not_provisioned' })
 
-    const err = await resolveNetworkAccount(d, MAINNET).catch((e: unknown) => e as Error)
+    const err = await rejectionOf<Error>(resolveNetworkAccount(d, MAINNET))
 
     expect(err).toBeInstanceOf(AccountOwnershipError)
     expect(err.message).toContain('ZTX3Legacy')

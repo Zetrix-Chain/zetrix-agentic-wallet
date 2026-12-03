@@ -2,7 +2,9 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { ZidResolverClient, ZidResolverError } from '../clients/zid-resolver-client'
 
 const client = new ZidResolverClient('https://zid-resolver-sandbox.zetrix.com/')
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 function resp(status: number, body: unknown) {
   return { ok: status >= 200 && status < 300, status, json: async () => body, text: async () => JSON.stringify(body) }

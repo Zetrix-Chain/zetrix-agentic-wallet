@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { originOf, verifierOrigin, assertChallengeTargetsVerifier } from '../x401-audience'
+import { originOf, verifierOrigin, proofRequestTarget } from '../x401-audience'
 import { ProveRefusal } from '../orchestrator/prove-refusal'
 
 /** The audience is the origin of the verifier this wallet is configured to present to, never what a challenge says. */
@@ -50,13 +50,17 @@ describe('verifierOrigin: the verifier the wallet presents to', () => {
   })
 })
 
-/** A challenge may name any verifier; the wallet answers only one aimed at the verifier in its own config. */
-describe('assertChallengeTargetsVerifier', () => {
-  const ORIGIN = 'https://avg.test'
+/**
+ * The AVG a proof request names. The wallet takes the verifier from the header, then checks it against the service's
+ * registry card; here only the form of the header is checked: anything malformed is INVALID_PROOF_REQUEST, before any network call.
+ */
+describe('proofRequestTarget', () => {
   const enc = (o: unknown) => Buffer.from(JSON.stringify(o), 'utf8').toString('base64url')
-  const codeOf = (header: string, origin = ORIGIN): string | undefined => {
+  const req = (uri: unknown, vdUri: unknown = uri, id = 'r1') =>
+    enc({ request_id: id, request_uri: uri, verification_data: { requestUri: vdUri, nonce: 'n1' }, nonce: 'n1' })
+  const codeOf = (header: string, network = 'zetrix:testnet'): string | undefined => {
     try {
-      assertChallengeTargetsVerifier(header, origin)
+      proofRequestTarget(header, network)
       return undefined
     } catch (err) {
       expect(err).toBeInstanceOf(ProveRefusal)
@@ -64,51 +68,94 @@ describe('assertChallengeTargetsVerifier', () => {
     }
   }
 
-  it('passes when request_uri is on the configured origin', () => {
-    expect(codeOf(enc({ request_id: 'r1', request_uri: 'https://avg.test/v1/presentation/r1' }))).toBeUndefined()
-  })
-
-  it('passes when the configured base has a path and request_uri shares only its origin', () => {
-    // the configured base https://avg.test/api has origin https://avg.test; only the origin is compared
-    expect(codeOf(enc({ request_id: 'r1', request_uri: 'https://AVG.test:443/other/v1/presentation/r1' }))).toBeUndefined()
-  })
-
-  it('passes when the challenge names no address at all: the client uses the configured base', () => {
-    expect(codeOf(enc({ request_id: 'r1' }))).toBeUndefined()
-  })
-
-  it('UNTRUSTED_VERIFIER when request_uri is https://attacker.example/v1/presentation/<id>', () => {
-    expect(codeOf(enc({ request_id: 'r1', request_uri: 'https://attacker.example/v1/presentation/r1' }))).toBe('UNTRUSTED_VERIFIER')
-  })
-
-  it('UNTRUSTED_VERIFIER when only verification_data.requestUri is foreign', () => {
-    const header = enc({
-      request_id: 'r1',
-      request_uri: 'https://avg.test/v1/presentation/r1',
-      verification_data: { requestUri: 'https://attacker.example/v1/presentation/r1' },
+  it('takes the AVG base and origin from request_uri, with the request id', () => {
+    expect(proofRequestTarget(req('https://AVG.test:443/v1/presentation/r1'), 'zetrix:testnet')).toEqual({
+      requestId: 'r1',
+      avgBaseUrl: 'https://avg.test',
+      avgOrigin: 'https://avg.test',
     })
-    expect(codeOf(header)).toBe('UNTRUSTED_VERIFIER')
   })
 
-  it('UNTRUSTED_VERIFIER when the address is not an http(s) URL', () => {
-    expect(codeOf(enc({ request_id: 'r1', request_uri: 'javascript:alert(1)' }))).toBe('UNTRUSTED_VERIFIER')
+  it('keeps a path prefix in the base, which the x401 client fetches from', () => {
+    expect(proofRequestTarget(req('https://avg.test/gw/v1/presentation/r1'), 'zetrix:testnet')).toMatchObject({ avgBaseUrl: 'https://avg.test/gw', avgOrigin: 'https://avg.test' })
   })
 
-  it('the refusal names the challenge host, not the configured one', () => {
-    try {
-      assertChallengeTargetsVerifier(enc({ request_id: 'r1', request_uri: 'https://attacker.example/x' }), ORIGIN)
-    } catch (err) {
-      expect((err as Error).message).toMatch(/attacker\.example/)
-      expect((err as Error).message).not.toMatch(/avg\.test/)
-      return
+  it('accepts plain http only on a loopback host', () => {
+    expect(proofRequestTarget(req('http://localhost:4000/v1/presentation/r1'), 'zetrix:testnet').avgOrigin).toBe('http://localhost:4000')
+    expect(proofRequestTarget(req('http://127.0.0.1:4000/v1/presentation/r1'), 'zetrix:testnet').avgOrigin).toBe('http://127.0.0.1:4000')
+    expect(codeOf(req('http://avg.test/v1/presentation/r1'))).toBe('INVALID_PROOF_REQUEST')
+  })
+
+  // Found in review: the definition is read from this address before the registry check, so it must not reach into the
+  // owner's machine on mainnet, or into a private network anywhere.
+  it('plain http to a loopback host only off mainnet', () => {
+    for (const host of ['localhost:4000', '127.0.0.1:4000', '[::1]:4000']) {
+      expect(codeOf(req(`http://${host}/v1/presentation/r1`), 'zetrix:testnet'), host).toBeUndefined()
+      expect(codeOf(req(`http://${host}/v1/presentation/r1`), 'zetrix:mainnet'), host).toBe('INVALID_PROOF_REQUEST')
     }
-    throw new Error('expected a refusal')
   })
 
-  it('INVALID_PROOF_REQUEST for non-base64 and for JSON without request_id', () => {
+  it('no loopback host on mainnet, by name or IP literal, over https either', () => {
+    for (const host of ['localhost', 'app.localhost', '127.0.0.1', '127.1.2.3', '[::1]', '[::ffff:127.0.0.1]']) {
+      expect(codeOf(req(`https://${host}/v1/presentation/r1`), 'zetrix:mainnet'), host).toBe('INVALID_PROOF_REQUEST')
+    }
+  })
+
+  it.each([
+    '10.0.0.1', '10.255.255.255', '172.16.0.1', '172.31.255.254', '192.168.1.1', '169.254.169.254', '0.0.0.0', '100.64.0.1',
+    '100.127.255.254', '224.0.0.1', '255.255.255.255', '[::]', '[fc00::1]', '[fd12:3456::1]', '[fe80::1]', '[febf::1]',
+    '[::ffff:10.0.0.1]', '[::ffff:169.254.169.254]', '[::ffff:192.168.0.1]', '[64:ff9b::a00:1]', '[ff02::1]',
+    // Forms the URL parser rewrites to a private dotted address: hex, a single number, short dotted.
+    '0xa9.0xfe.0xa9.0xfe', '167772161', '10.1',
+  ])('https to the non-public IP literal %s is refused on every network', (host) => {
+    for (const network of ['zetrix:testnet', 'zetrix:mainnet']) {
+      expect(codeOf(req(`https://${host}/v1/presentation/r1`), network), `${host} on ${network}`).toBe('INVALID_PROOF_REQUEST')
+    }
+  })
+
+  it('a public IP literal or a host name is accepted over https on mainnet', () => {
+    for (const host of ['8.8.8.8', '172.32.0.1', '100.128.0.1', '[2606:4700::1111]', 'avg.zetrix.com']) {
+      expect(codeOf(req(`https://${host}/v1/presentation/r1`), 'zetrix:mainnet'), host).toBeUndefined()
+    }
+  })
+
+  it('INVALID_PROOF_REQUEST when request_uri or verification_data.requestUri is missing', () => {
+    expect(codeOf(enc({ request_id: 'r1', request_uri: 'https://avg.test/v1/presentation/r1' }))).toBe('INVALID_PROOF_REQUEST')
+    expect(codeOf(enc({ request_id: 'r1', verification_data: { requestUri: 'https://avg.test/v1/presentation/r1' } }))).toBe('INVALID_PROOF_REQUEST')
+    expect(codeOf(enc({ request_id: 'r1' }))).toBe('INVALID_PROOF_REQUEST')
+  })
+
+  it('INVALID_PROOF_REQUEST when the two addresses disagree', () => {
+    expect(codeOf(req('https://avg.test/v1/presentation/r1', 'https://other.test/v1/presentation/r1'))).toBe('INVALID_PROOF_REQUEST')
+  })
+
+  it('INVALID_PROOF_REQUEST for a wrong path: not /v1/presentation/{request_id}', () => {
+    for (const uri of ['https://avg.test/v1/presentation/other', 'https://avg.test/v1/presentations/r1', 'https://avg.test/', 'https://avg.test/v1/presentation/r1/x']) {
+      expect(codeOf(req(uri)), uri).toBe('INVALID_PROOF_REQUEST')
+    }
+  })
+
+  it('INVALID_PROOF_REQUEST for a user name or password, a query or a fragment in the address', () => {
+    expect(codeOf(req('https://user@avg.test/v1/presentation/r1'))).toBe('INVALID_PROOF_REQUEST')
+    expect(codeOf(req('https://user:pw@avg.test/v1/presentation/r1'))).toBe('INVALID_PROOF_REQUEST')
+    expect(codeOf(req('https://avg.test/v1/presentation/r1?x=1'))).toBe('INVALID_PROOF_REQUEST')
+    expect(codeOf(req('https://avg.test/v1/presentation/r1#f'))).toBe('INVALID_PROOF_REQUEST')
+  })
+
+  it('INVALID_PROOF_REQUEST for an address that is not an http(s) URL, or not text', () => {
+    for (const uri of ['javascript:alert(1)', 'ftp://avg.test/v1/presentation/r1', 'not a url', 42]) {
+      expect(codeOf(req(uri)), String(uri)).toBe('INVALID_PROOF_REQUEST')
+    }
+  })
+
+  it('INVALID_PROOF_REQUEST for non-base64, for JSON without request_id, and for a non-object', () => {
     expect(codeOf('%%% not base64 %%%')).toBe('INVALID_PROOF_REQUEST')
     expect(codeOf(Buffer.from('not json', 'utf8').toString('base64url'))).toBe('INVALID_PROOF_REQUEST')
     expect(codeOf(enc({ request_uri: 'https://avg.test/v1/presentation/r1' }))).toBe('INVALID_PROOF_REQUEST')
     expect(codeOf(enc(['r1']))).toBe('INVALID_PROOF_REQUEST')
+  })
+
+  it('matches a request id that needs encoding the way the x401 client encodes it', () => {
+    expect(proofRequestTarget(req('https://avg.test/v1/presentation/a%20b', undefined, 'a b'), 'zetrix:testnet').requestId).toBe('a b')
   })
 })

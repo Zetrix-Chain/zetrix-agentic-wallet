@@ -3,8 +3,9 @@
  *
  * It looks at the credentials the wallet has SAVED (the same cache subscribe_and_issue and
  * check_ai_birthcert_verification write to), under the template the credential is issued from. It makes no network call,
- * and it counts a credential only while it is still valid: an expired one is not worth keeping, and buying a new one is
- * then the right move.
+ * and it counts a credential as held only while it is still valid: an expired one is not worth keeping, and buying a new
+ * one is then the right move. One exception: an expired Verified AI Birthcert it can name is reported with
+ * `expired: true`, because a new one replaces it and SSIVC prices a replacement as one.
  *
  * What it cannot see: a credential that was paid for and issued but never collected with check_ai_birthcert_verification
  * is not in the cache yet. The paid request_ai_birthcert_verification call has the heavier guard for that case, which also
@@ -34,7 +35,9 @@ export function createHeldCredentialFinder(deps: HeldCredentialFinderDeps): (cre
     if (!templateId) return undefined
 
     const entry = await deps.cache.get(templateId)
-    if (!entry || !isVcValid(entry, deps.now?.() ?? new Date())) return undefined
+    if (!entry) return undefined
+    const expired = !isVcValid(entry, deps.now?.() ?? new Date())
+    if (expired && !(isVerified && entry.vcId)) return undefined
 
     const label = isVerified
       ? 'Verified AI Birthcert'
@@ -45,6 +48,7 @@ export function createHeldCredentialFinder(deps: HeldCredentialFinderDeps): (cre
       label,
       ...(entry.vcId ? { vcId: entry.vcId } : {}),
       ...(entry.validUntil ? { validUntil: entry.validUntil } : {}),
+      ...(expired ? { expired: true as const } : {}),
     }
   }
 }

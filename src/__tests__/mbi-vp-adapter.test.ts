@@ -77,7 +77,7 @@ describe('MbiVpAdapter (x401 VcProofProvider over MBI /vp/ext/*)', () => {
     const signHexBlob = vi.fn().mockResolvedValue({ signBlob: 's', publicKey: 'pk' })
     const signMessage = vi.fn().mockResolvedValue({ signBlob: 'as', publicKey: 'apk' })
     const resolveIssuerKeys = vi.fn().mockResolvedValue({ bbsPublicKey: '', ed25519PublicKey: '' })
-    const adapter = new MbiVpAdapter(mbi as never, signHexBlob, signMessage, resolveIssuerKeys, { vc: { id: 'v' } })
+    const adapter = new MbiVpAdapter(mbi as never, signHexBlob, signMessage, resolveIssuerKeys, { vc: { id: 'v' }, revealAttribute: ['agentName'] })
 
     const out = await adapter.createVp({ credentialQuery: {}, nonce: 'n', holderDid: 'd' })
 
@@ -86,22 +86,40 @@ describe('MbiVpAdapter (x401 VcProofProvider over MBI /vp/ext/*)', () => {
     expect(out.presentationSubmission).toEqual({ id: 'presentation', definition_id: 'presentation', descriptor_map: [] })
   })
 
-  it('defaults revealAttribute to [] (reveal all) and forwards rangeProof when present', async () => {
+  it('forwards rangeProof when present', async () => {
     const mbi = makeMbi()
     const signHexBlob = vi.fn().mockResolvedValue({ signBlob: 's', publicKey: 'pk' })
     const signMessage = vi.fn().mockResolvedValue({ signBlob: 'as', publicKey: 'apk' })
     const resolveIssuerKeys = vi.fn().mockResolvedValue({ bbsPublicKey: '', ed25519PublicKey: '' })
     const adapter = new MbiVpAdapter(mbi as never, signHexBlob, signMessage, resolveIssuerKeys, {
       vc: { id: 'v' },
+      revealAttribute: ['agentName'],
       rangeProof: { ageOver: 18 },
     })
 
     await adapter.createVp({ credentialQuery: {}, nonce: 'n', holderDid: 'd' })
 
     expect(mbi.createVp).toHaveBeenCalledWith(
-      { vc: { id: 'v' }, revealAttributes: [], rangeProof: { ageOver: 18 }, nonce: 'n' },
+      { vc: { id: 'v' }, revealAttributes: ['agentName'], rangeProof: { ageOver: 18 }, nonce: 'n' },
       signMessage,
     )
+  })
+
+  // MBI reads an empty revealAttributes as "reveal all", so the adapter never sends one.
+  it.each([
+    ['no list and a query naming no claims', {}],
+    ['an explicit empty list', { revealAttribute: [] as string[] }],
+  ])('refuses %s without calling MBI or signing anything', async (_label, present) => {
+    const mbi = makeMbi()
+    const signHexBlob = vi.fn()
+    const signMessage = vi.fn()
+    const resolveIssuerKeys = vi.fn()
+    const adapter = new MbiVpAdapter(mbi as never, signHexBlob, signMessage, resolveIssuerKeys, { vc: { id: 'v' }, ...present })
+
+    await expect(adapter.createVp({ credentialQuery: {}, nonce: 'n', holderDid: 'd' })).rejects.toThrow(/reveal list is empty/)
+    expect(mbi.createVp).not.toHaveBeenCalled()
+    expect(signHexBlob).not.toHaveBeenCalled()
+    expect(signMessage).not.toHaveBeenCalled()
   })
 
   it('derives revealAttributes from the DCQL query, resolving leaf names against the nested VC', async () => {
@@ -265,7 +283,7 @@ describe('MbiVpAdapter (x401 VcProofProvider over MBI /vp/ext/*)', () => {
     const mbi = { createVp: vi.fn().mockResolvedValue({ blob: 'aa' }), submitVp: vi.fn() } // missing blobId
     const signMessage = vi.fn().mockResolvedValue({ signBlob: 'as', publicKey: 'apk' })
     const resolveIssuerKeys = vi.fn().mockResolvedValue({ bbsPublicKey: '', ed25519PublicKey: '' })
-    const adapter = new MbiVpAdapter(mbi as never, vi.fn(), signMessage, resolveIssuerKeys, { vc: {} })
+    const adapter = new MbiVpAdapter(mbi as never, vi.fn(), signMessage, resolveIssuerKeys, { vc: {}, revealAttribute: ['agentName'] })
     await expect(adapter.createVp({ credentialQuery: {}, nonce: 'n', holderDid: 'd' })).rejects.toThrow(/vp\/ext\/create/)
   })
 
@@ -274,7 +292,7 @@ describe('MbiVpAdapter (x401 VcProofProvider over MBI /vp/ext/*)', () => {
     const signHexBlob = vi.fn().mockResolvedValue({ signBlob: 's', publicKey: 'pk' })
     const signMessage = vi.fn().mockResolvedValue({ signBlob: 'as', publicKey: 'apk' })
     const resolveIssuerKeys = vi.fn().mockResolvedValue({ bbsPublicKey: '', ed25519PublicKey: '' })
-    const adapter = new MbiVpAdapter(mbi as never, signHexBlob, signMessage, resolveIssuerKeys, { vc: {} })
+    const adapter = new MbiVpAdapter(mbi as never, signHexBlob, signMessage, resolveIssuerKeys, { vc: {}, revealAttribute: ['agentName'] })
     await expect(adapter.createVp({ credentialQuery: {}, nonce: 'n', holderDid: 'd' })).rejects.toThrow(/vp\/ext\/submit/)
   })
 })

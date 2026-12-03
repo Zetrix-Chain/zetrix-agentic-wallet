@@ -81,6 +81,7 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
     "inputSchema.properties.revealAttribute.description": [
       "Dotted disclosure paths to reveal, for example verifiedAiBirthcert.ownerName.",
       "Omit to reveal the standard set; name attributes only when the user asks for specific ones, using the attribute names of the credential being presented.",
+      "Naming the owner's ID number (ownerId) also reveals its ID type (ownerIdType); if the credential has no ID type, nothing is presented and the reason starts with OWNER_ID_TYPE_MISSING.",
     ],
     "inputSchema.properties.revealAll.description": [
       "Set true only when the user explicitly asks to reveal every attribute of the credential, instead of the standard set.",
@@ -94,10 +95,12 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
   "prove_identity": {
     "description": [
       "Answer an x401 PROOF-REQUEST and return the PROOF-RESPONSE header to replay to the resource server.",
-      "The wallet presents only its Verified AI Birthcert, and only to the verification gateway in its own configuration, so there is no credential to pick.",
-      "If it cannot, it presents nothing and the error starts with a code: CREDENTIAL_NOT_HELD (no Verified AI Birthcert is held: get one with subscribe_and_issue), CREDENTIAL_EXPIRED (renew it the same way), CREDENTIAL_REVOKED (tell the user a new one must be issued), UNTRUSTED_VERIFIER (the challenge names a different verifier: tell the user and do not retry), INVALID_PROOF_REQUEST (pass the header exactly as the service sent it), PROOF_REQUEST_EXPIRED (the request is too old: ask the service for a new one) or DISCLOSURE_DECLINED (the owner said no: pass the code on to the service and do not retry).",
+      "The wallet presents only its Verified AI Birthcert, so there is no credential to pick.",
+      "It presents to the verification gateway the proof request names, and only after checking in the Zetrix Registry that this gateway is the one on the registry card of the service that sent the request; a wallet pinned to one gateway (AVG_BASE_URL or OID4VP_BASE_URL) accepts only that one and still checks the card.",
+      "If it cannot, it presents nothing and the error starts with a code: CREDENTIAL_NOT_HELD (no Verified AI Birthcert is held: get one with subscribe_and_issue), CREDENTIAL_EXPIRED (renew it the same way), CREDENTIAL_REVOKED (tell the user a new one must be issued), UNTRUSTED_VERIFIER (the proof request names a verifier other than the one on the registry card of the service, or than the pinned one: tell the user and do not retry), SERVICE_NOT_LISTED (the service is not in the registry, not listed, suspended, or its card names no verifier: tell the user and do not retry), REGISTRY_UNAVAILABLE (the registry could not be reached, so nothing was checked or presented: tell the user and try again later; never guess a verifier), INVALID_PROOF_REQUEST (the header is malformed: pass it exactly as the service sent it; or it names a private or local verifier address: tell the user and do not retry), PROOF_REQUEST_EXPIRED (the request is too old: ask the service for a new one) or DISCLOSURE_DECLINED (the owner said no: pass the code on to the service and do not retry).",
       "The agent name, the evidence provider and the owner-verified flag are shared without asking.",
-      "If the service asks for anything more (such as the owner's name, ID number or assurance level), nothing is shared and the result has status OWNER_CONSENT_REQUIRED with a `question` naming the service: ask the owner that question in chat, wait for their answer and never answer it for them, then call again with the same proofRequest and ownerConsent { consentId, approved }.",
+      "If the service asks for anything more (such as the owner's name, ID number, phone number, date of birth or country of origin), nothing is shared and the result has status OWNER_CONSENT_REQUIRED with a `question` naming the service as its registry card names it: ask the owner that question in chat, wait for their answer and never answer it for them, then call again with the same proofRequest and ownerConsent { consentId, approved }.",
+      "The owner's ID number is always shared with its ID type; if the credential has no ID type, nothing is presented and the error starts with OWNER_ID_TYPE_MISSING: pass the code on to the service and do not retry.",
       "The result carries `credentialStatus`, the issuer's answer on whether the credential has been revoked.",
       "If it is \"unknown\" the check could not be made (the credential was used anyway); say so only if the verifier then refuses it.",
     ],
@@ -110,7 +113,8 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
     ],
     "inputSchema.properties.revealAttribute.description": [
       "Dotted disclosure paths to reveal.",
-      "Omit to reveal exactly the claims the challenge (DCQL) requests; a challenge naming no claims reveals all.",
+      "Omit to reveal exactly the claims the challenge (DCQL) requests; a challenge naming no claims gets only the default claims (agent name, evidence provider, owner verified), never every claim.",
+      "If the credential has no default claims, nothing is presented and the error starts with NO_DEFAULT_CLAIMS: pass the code on to the service and do not retry.",
     ],
     "inputSchema.properties.issuerKeys.description": [
       "Optional issuer verification keys to bypass the ZID resolver when it is unreachable (e.g. Cloudflare-gated).",
@@ -599,7 +603,9 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
       "Setting forceReissue:true alone does NOT pay again — it only asks to be shown that existing credential first: you get back { issued: false, vcId, vc, fromCache: true, reason } instead, and nothing is paid.",
       "Show that existing credential to the user and ask whether they actually want to replace it; only call this tool again, with BOTH forceReissue:true and confirmReplaceExistingVc set to exactly the vcId you were shown, if they explicitly say yes.",
       "Never pass confirmReplaceExistingVc on your own judgement.",
-      "When nothing valid is cached, forceReissue has no effect either way — that case has always paid and issued fresh.",
+      "If the cached credential has EXPIRED, it is not replaced silently either: nothing is paid and you get { issued: false, expired: true, vcId, askUser, reason } naming it.",
+      "Put askUser to the user and replace it only on their explicit yes, with forceReissue:true and confirmReplaceExistingVc set to exactly that vcId.",
+      "When nothing is cached, forceReissue has no effect either way.",
       "When a call DOES render a full credential to the user (a fresh issuance, a plain cache hit, or a confirmed replace), show every claim under vc.credentialSubject as a table — not a cherry-picked subset — labelling each key by title-casing it (the exact claim set varies by template; use schema.required/optional to know what to expect), plus vcId and validUntil if present.",
       "If vcPassImagePaths is also present, the credential's own pass-design image(s) came back attached to this result — tell the user their credential's official pass design is shown below and display the image(s); do not silently drop them from your summary just because they are not text.",
       "Payment is asset-agnostic — MBI's 402 challenge may quote the native ZETRIX token or a ZTP20 token (e.g. JMYR); pass dryRun:true first to see the quoted asset/amount for free before committing to pay.",
@@ -645,9 +651,9 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
       "Still validates required attributes locally first — a missing one blocks before any MBI call.",
     ],
     "inputSchema.properties.forceReissue.description": [
-      "Alone, this does NOT pay again — if a valid credential is already cached it only returns that credential (issued: false, fromCache: true, reason) so it can be shown to the user first.",
-      "Pair it with confirmReplaceExistingVc to actually pay and reissue over a still-valid one.",
-      "Has no effect when nothing valid is cached — that case always pays and issues fresh regardless.",
+      "Alone, this does NOT pay again — if a credential is already cached, valid or expired, it only returns that credential (issued: false, reason) so it can be shown to the user first.",
+      "Pair it with confirmReplaceExistingVc to actually pay and reissue over it.",
+      "Has no effect when nothing is cached.",
     ],
     "inputSchema.properties.confirm.description": [
       "The user's explicit yes to the price: the quote object from a needsConfirmation result, passed back unchanged, quoteId included; it is good for 10 minutes, only for that request, and can be used once.",
@@ -673,8 +679,8 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
       "Exactly as the quote gave it: the id that ties this confirmation to that one request, for 10 minutes, once.",
     ],
     "inputSchema.properties.confirmReplaceExistingVc.description": [
-      "Only for replacing a cached credential that is STILL VALID (not expired).",
-      "Pass the exact vcId from a prior forceReissue response — never a guess, never made up.",
+      "Only for replacing a cached credential, still valid or expired.",
+      "Pass the exact vcId from a prior forceReissue or expired response — never a guess, never made up.",
       "Only set this after the user has SEEN that existing credential and explicitly asked to replace it; omit it otherwise, and never set it without forceReissue also being true.",
       "A mismatched value is ignored: nothing is paid and you get the same { issued: false, reason } response again, naming the id to confirm.",
       "Setting it without forceReissue does nothing at all either way — that case is a plain cache hit ({ issued: false, alreadyHeld: true }) regardless of what this field is set to.",
@@ -695,7 +701,8 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
       "Instead, tell them how long the link is good for and ask them to message you back once done (or after a few minutes) so you can check_ai_birthcert_verification again.",
       "ALWAYS ask the human owner directly what agentName they want to use for a NEW session — NEVER invent, guess, or silently choose one yourself.",
       "(Calling again with the SAME name to resume an already-pending session, as described below, is not \"inventing\" one — that is reusing the exact name the owner already gave.) IMPORTANT: agentName must be unique — if this exact name has already been used to request a Verified AI Birthcert, issuance will fail.",
-      "Before calling, ask the human owner whether they want to supply any of the optional fields — agentPurpose, evidenceAssuranceLevel, ownerType, ownerVerified — do not silently omit them; they only need to say no.",
+      "Before calling, ask the human owner whether they want to supply the one optional field, agentPurpose — do not silently omit it; they only need to say no.",
+      "Never pass ownerType, ownerVerified or evidenceAssuranceLevel: the credential service sets them when it issues the credential, and a call that passes any of them is refused with { error } and nothing is paid.",
       "Calling this again with the SAME agentName while a prior session is still pending returns that same session unchanged — no new session is started and nothing is paid again.",
       "A new link after an expired one does not pay again either: it reuses the payment already made, which is only used up once the credential is issued.",
       "Every session result says so in `paidThisCall` (true only when THIS call sent a payment), and `message` opens with \"No new payment\" when it did not.",
@@ -729,7 +736,9 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
       "If one exists and is STILL VALID, nothing is paid and no session is started — you get back { existingVerifiedVc: { vcId, validUntil }, message } instead.",
       "Show that existing credential to the user and ask whether they actually want to replace it; only call this tool again, with confirmReplaceExistingVc set to exactly existingVerifiedVc.vcId, if they explicitly say yes.",
       "Never pass confirmReplaceExistingVc on your own judgement.",
-      "If the existing VC has already EXPIRED, it needs no confirmReplaceExistingVc, but the payment still stops at the price like any other, and a result that went ahead carries replacedExpiredVc: { vcId, validUntil } naming the one it replaced.",
+      "The same holds when the existing VC has already EXPIRED: nothing is paid and you get existingVerifiedVc with expired: true and an askUser naming it; replace it only on the user's explicit yes, with confirmReplaceExistingVc.",
+      "A confirmed replacement is sent to the credential service marked as a replacement, and its payment still stops at the price like any other.",
+      "A result that went ahead over an expired one carries replacedExpiredVc: { vcId, validUntil } naming the one it replaced.",
       "That field can appear on a settled session, on a payment still settling, or on an EARLIER call's still-pending session simply being returned unchanged — so treat it only as \"the holder's old VC had expired\", never as proof that THIS call itself just spent money; read the rest of the result (an error, a settled session, or settlementPending) to know what this call actually did.",
       "It can also return { error } specifically because an already-issued VC exists but could not be confirmed as valid or expired (a resolution problem, not a payment problem) — nothing is paid on that path either; relay `error` as given, since it names the concrete next step (retry check_ai_birthcert_verification, or as a last resort clear_stuck_payment_receipt with the user's explicit agreement).",
     ],
@@ -744,15 +753,6 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
     ],
     "inputSchema.properties.agentPurpose.description": [
       "Optional — what this agent does, e.g. \"Negotiate and settle supplier invoices\".",
-    ],
-    "inputSchema.properties.evidenceAssuranceLevel.description": [
-      "Optional — assurance level of the identity evidence, e.g. \"high\".",
-    ],
-    "inputSchema.properties.ownerType.description": [
-      "Optional — the owner's type, e.g. \"Individual\".",
-    ],
-    "inputSchema.properties.ownerVerified.description": [
-      "Optional — whether the owner is already verified, as the string \"true\" or \"false\".",
     ],
     "inputSchema.properties.gasPayer.description": [
       "Who pays network gas.",
@@ -783,13 +783,6 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
       "A receipt only counts as stuck once it is older than SETTLEMENT_STUCK_AFTER_MS (24h by default, e.g. SETTLEMENT_STUCK_AFTER_MS=3600000 for one hour); before that the wallet REFUSES this parameter outright — nothing is discarded and nothing is paid — so do not offer the user this option for a receipt that is not stuck yet.",
       "A bare \"retry\" or \"yes\" from the user is not agreement to pay again.",
     ],
-    "inputSchema.properties.confirmReplaceExistingVc.description": [
-      "Only for replacing a Verified AI Birthcert VC that is STILL VALID (not expired).",
-      "Pass the exact vcId from a prior existingVerifiedVc response — never a guess, never made up.",
-      "Only set this after the user has SEEN that existing credential and explicitly asked to replace it; omit it otherwise.",
-      "A mismatched or unconfirmed value is ignored: nothing is paid and no session is started, and you get the same existingVerifiedVc block again.",
-      "Not needed at all when the existing VC has already expired — that case replaces itself automatically.",
-    ],
     "inputSchema.properties.confirm.description": [
       "The user's explicit yes to the price: the quote object from a needsConfirmation result, passed back unchanged, quoteId included; it is good for 10 minutes, only for that request, and can be used once.",
       "Anything else, including true, stops at the price (needsConfirmation: true) and nothing is paid.",
@@ -813,12 +806,18 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
     "inputSchema.properties.confirm.properties.quoteId.description": [
       "Exactly as the quote gave it: the id that ties this confirmation to that one request, for 10 minutes, once.",
     ],
+    "inputSchema.properties.confirmReplaceExistingVc.description": [
+      "Only for replacing a Verified AI Birthcert VC the user already holds, still valid or expired.",
+      "Pass the exact vcId from a prior existingVerifiedVc response — never a guess, never made up.",
+      "Only set this after the user has SEEN that existing credential and explicitly asked to replace it; omit it otherwise.",
+      "A mismatched or unconfirmed value is ignored: nothing is paid and no session is started, and you get the same existingVerifiedVc block again.",
+    ],
   },
   "credential_preflight": {
     "description": [
       "FREE readiness check — call this FIRST, before collecting ANY application detail from the user, whenever they ask for a credential.",
       "Spends nothing, signs no transaction, creates no session for the user.",
-      "Returns { ready, fee, balances, cap, schema?, alreadyHeld?, unusedPayment?, blockers, notChecked }: the live fee and which side pays gas, the balances that matter, whether the spending limit permits it, and — for a template credential — the attributes it requires.",
+      "Returns { ready, fee, balances, cap, schema?, alreadyHeld?, replacesExpired?, unusedPayment?, blockers, notChecked }: the live fee and which side pays gas, the balances that matter, whether the spending limit permits it, and — for a template credential — the attributes it requires.",
       "`blockers` lists EVERY reason it is not ready at once (a low balance and a too-low spending limit are different problems and both appear together), so one round of fixes is enough rather than discovering them one failed payment at a time.",
       "ALWAYS relay `notChecked` too: a clean result is not a guarantee.",
       "In particular it does NOT check whether an agent name is free — myid decides that at issuance, after payment.",
@@ -832,6 +831,8 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
       "A new one would replace it.",
       "That stop applies to that credential only: the `choice` note still applies to the other kind.",
       "Only when the user has explicitly said they want a replacement, run this check with replacing: true.",
+      "If a Verified result has `replacesExpired`, the wallet holds an expired one: this is not a stop, and the fee is already the price of a replacement.",
+      "Tell the user a new one replaces the expired one; the request will ask them to agree to that, naming it.",
       "If a Verified result has `unusedPayment`, an earlier payment has not been used yet and the next link reuses it: no new payment is needed, so do not ask the user to agree to a fee for it, and follow its `note`.",
       "When a user asks for an AI Birthcert and the request does not say which kind they want (Basic, which is self-declared, or Verified, through MyDigital ID), do not pick one: follow the `choice` note in the result, which is to run this check for both kinds, tell the user the difference in plain words, and ask which they prefer.",
       "The result also says what to do next in nextStep: confirm_kind_then_collect_details (an AI Birthcert: ask Basic or Verified unless the user already said, then collect the details), collect_details, resolve_blockers or tell_user_already_held.",
@@ -849,6 +850,7 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
     "inputSchema.properties.replacing.description": [
       "Set true ONLY when the user has explicitly said they want a replacement for the credential they already hold.",
       "Never infer it: without it, a credential the wallet already holds stops the check.",
+      "For the Verified one, the price is then asked for as a replacement.",
     ],
   },
   "check_ai_birthcert_verification": {
@@ -862,7 +864,7 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
       "Returns { status: \"pending\" } while the owner has not yet completed MyDigital ID verification, or { status: \"issued\", vcId } once myid has minted the credential — myid returns vcId ONLY when status is \"issued\", never otherwise.",
       "On { status: \"issued\" }, the wallet also fetches the credential from MBI, verifies it, and caches it locally, returning it as `vc` — it is then also visible via wallet_status and usable by prove_identity without any further call.",
       "When `vc` is present, show the user the FULL credential, not a partial summary — render a \"Credential Details\" table covering vcId (label it \"VC ID\"), validUntil (\"Valid Until\"), and EVERY claim under `vc.credentialSubject` (whatever nested object holds them) — do not cherry-pick a few and drop the rest.",
-      "Use these labels for the claim keys you recognise: agentName -> \"Agent Name\", ownerName -> \"Owner Name\", ownerId -> \"Owner ID\", dob -> \"Date of Birth\", ownerVerified -> \"Owner Verified\", evidenceMethod -> \"Evidence Method\", evidenceProvider -> \"Evidence Provider\", evidenceDate -> \"Evidence Date\"; for any other key present, title-case it rather than omitting it — the template can carry optional claims (agentPurpose, ownerType, countryOfOrigin, additionalDetails, etc.) that were not enumerated here.",
+      "Use these labels for the claim keys you recognise: agentName -> \"Agent Name\", ownerName -> \"Owner Name\", ownerId -> \"Owner ID\", ownerIdType -> \"Owner ID Type\", ownerPhoneNumber -> \"Owner Phone Number\", dob -> \"Date of Birth\", countryOfOrigin -> \"Country of Origin\", ownerVerified -> \"Owner Verified\", ownerType -> \"Owner Type\", ownerConsent -> \"Owner Consent\", evidenceMethod -> \"Evidence Method\", evidenceProvider -> \"Evidence Provider\", evidenceDate -> \"Evidence Date\"; for any other key present, title-case it rather than omitting it — the template can carry optional claims (agentPurpose, additionalDetails, etc.) that were not enumerated here.",
       "If `vcPassImagePaths` is also present, the credential's own pass-design image(s) came back attached to this result — tell the user their credential's official pass design is shown below and display the image(s); do not silently drop them from your summary just because they are not text.",
       "If `cacheError` is present instead of `vc`, the credential WAS issued successfully but could not be fetched/verified/cached yet (e.g. a transient MBI error) — this is NOT the same as issuance failing, so do not retry request_ai_birthcert_verification; call check_ai_birthcert_verification again instead.",
       "Returns { status: \"no_session\" } if request_ai_birthcert_verification has never been called.",

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, type Mock } from 'vitest'
 import { keypair } from 'zetrix-encryption-nodejs'
 import { buildAddressValidator, buildTransferSafetyWiring } from '../index'
 import { isSubmitRejection, transferToken } from '../orchestrator/transfer'
@@ -114,7 +114,7 @@ describe('the wired deps behave correctly end to end through the orchestrator', 
   const TYPO = 'ZTX3HhtuFyHEczW6jVNJL1sw8fG9Amv5ZkudE'
   const JMYR = 'ZTX3WeinXtt28YMyr4vUZ14ddTgEMGeuc1e6b'
 
-  function depsWith(submitTransaction: ReturnType<typeof vi.fn>) {
+  function depsWith(submitTransaction: Mock) {
     return {
       sourceAddress: 'ZTX3dd6a3nbo6FutvgoknP6GEuQZZqG9WjCeJ',
       ...buildTransferSafetyWiring(submitTransaction),

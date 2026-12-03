@@ -1571,7 +1571,6 @@ describe('an earlier change follow-up: a self-paid write is offered to a wallet 
     expect(r.message).toContain('UNSUPPORTED_OPERATION')
     expect(r.message).toContain('not about this policy')
     expect(r.message).toContain('retrying will not help')
-    expect(r.message).toContain
     expect(r.message).toContain('gasPayer "sponsored"')
     expect(r.message).not.toContain('Review the policy')
     expect(r.message).not.toContain('Trying again shortly')

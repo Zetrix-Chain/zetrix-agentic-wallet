@@ -56,7 +56,7 @@ describe('buildToolList', () => {
     expect(byName.prove_identity.inputSchema.required).toEqual(['proofRequest'])
     expect(byName.pay_and_fetch.inputSchema.required).toEqual(['url'])
     expect(byName.subscribe_and_issue.inputSchema.required).toEqual(['templateId', 'attributes'])
-    expect(byName.subscribe_and_issue.inputSchema.properties.templateId.description).toMatch(/credential_requirements/)
+    expect(byName.subscribe_and_issue.inputSchema.properties.templateId?.description).toMatch(/credential_requirements/)
     expect(byName.wallet_status.inputSchema.type).toBe('object')
     expect(byName.create_holder_account.inputSchema.required).toBeUndefined()
     expect(byName.query_contract.inputSchema.required).toEqual(['contractAddress', 'method'])
@@ -150,7 +150,7 @@ describe('buildToolList', () => {
 
   it('does not expose a password parameter on create_holder_account', () => {
     const tool = buildToolList().find((t) => t.name === 'create_holder_account')
-    expect(tool?.inputSchema.properties.password).toBeUndefined()
+    expect((tool?.inputSchema.properties as Record<string, unknown> | undefined)?.password).toBeUndefined()
   })
 
   it('does not tell the agent anything about a password', () => {
@@ -730,7 +730,7 @@ describe('buildToolList', () => {
   it('request_ai_birthcert_verification exposes agentName as the only required input, with a uniqueness warning', () => {
     const tool = buildToolList().find((t) => t.name === 'request_ai_birthcert_verification')
     expect(tool?.inputSchema.properties.id).toBeUndefined()
-    expect(tool?.inputSchema.properties.ownerReference).toBeUndefined()
+    expect((tool?.inputSchema.properties as Record<string, unknown> | undefined)?.ownerReference).toBeUndefined()
     expect(tool?.inputSchema.properties.agentName).toBeDefined()
     expect(tool?.description).toMatch(/unique/i)
     expect(tool?.description).not.toMatch(/\bid\b.*mirror|copy of agentName/i)

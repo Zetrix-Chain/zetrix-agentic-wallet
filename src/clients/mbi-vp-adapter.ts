@@ -47,7 +47,8 @@ export interface VcPresentInput {
    * Dotted disclosure paths (explicit override). When set — including `[]` — it is used
    * verbatim. When omitted, the reveal set is derived from the challenge's DCQL
    * `credentialQuery` (see {@link dcqlToRevealAttributes}); a query naming no claims
-   * falls back to `[]` = reveal everything.
+   * falls back to `[]` = reveal everything. prove_identity, the only caller, always passes a
+   * non-empty list (orchestrator/default-claims.ts), so it never relies on that fallback.
    */
   revealAttribute?: string[]
   rangeProof?: unknown
@@ -96,6 +97,25 @@ function findLeafPath(obj: unknown, key: string): string[] | null {
   return null
 }
 
+/** The dotted path `segments` names in `subject`: itself when it is there, else the first property named by its last segment, else itself unchanged. */
+function resolveSegments(subject: Record<string, unknown> | undefined, segments: string[]): string {
+  if (subject && !pathExists(subject, segments)) {
+    const found = findLeafPath(subject, segments[segments.length - 1])
+    if (found) return found.join('.')
+  }
+  return segments.join('.')
+}
+
+/**
+ * A caller's dotted reveal path read against the VC's `credentialSubject` the way a DCQL claim path is
+ * (see dcqlToRevealAttributes): a bare name such as `ownerId` becomes the full path of the first property of
+ * that name; a path that is already there, or that matches nothing, comes back unchanged.
+ */
+export function resolveRevealPath(path: string, vc?: unknown): string {
+  const subject = isRecord(vc) && isRecord(vc.credentialSubject) ? vc.credentialSubject : undefined
+  return resolveSegments(subject, path.split('.'))
+}
+
 /** Every leaf dotted path in `obj`, depth-first, in the object's own key order. */
 export function flattenLeafPaths(obj: unknown, prefix: string[] = []): string[] {
   if (!isRecord(obj)) return prefix.length ? [prefix.join('.')] : []
@@ -132,7 +152,8 @@ export function flattenLeafPaths(obj: unknown, prefix: string[] = []): string[] 
  * the presentation outright. A path the VC doesn't contain (fallback verbatim-join case, or no
  * `vc` supplied at all) sorts after every resolved path, keeping its original relative order.
  *
- * Returns `[]` when the query names no claims — MBI reads that as "reveal all", the prior default.
+ * Returns `[]` when the query names no claims — MBI reads that as "reveal all". So the result is never sent to MBI
+ * as is: prove_identity puts the credential's default claims in its place (orchestrator/default-claims.ts).
  */
 export function dcqlToRevealAttributes(credentialQuery: unknown, vc?: unknown): string[] {
   if (!isRecord(credentialQuery) || !Array.isArray(credentialQuery.credentials)) return []
@@ -145,11 +166,7 @@ export function dcqlToRevealAttributes(credentialQuery: unknown, vc?: unknown): 
       if (!isRecord(claim) || !Array.isArray(claim.path) || claim.path.length === 0) continue
       if (!claim.path.every((seg): seg is string => typeof seg === 'string')) continue
       const segments = claim.path as string[]
-      let dotted = segments.join('.')
-      if (subject && !pathExists(subject, segments)) {
-        const found = findLeafPath(subject, segments[segments.length - 1])
-        if (found) dotted = found.join('.')
-      }
+      const dotted = resolveSegments(subject, segments)
       if (!seen.has(dotted)) {
         seen.add(dotted)
         out.push(dotted)
@@ -227,12 +244,16 @@ export class MbiVpAdapter implements VcProofProvider {
     nonce: string
     holderDid: string
   }): Promise<{ vp: unknown; ed25519PublicKey: string; bbsPublicKey: string; presentationSubmission: Record<string, unknown> }> {
-    // Reveal set: an explicit caller-supplied `revealAttribute` wins (including `[]`);
-    // otherwise derive minimal disclosure from the verifier's DCQL query, resolving each claim
-    // path against the presented VC so nested claims map to the right dotted path
-    // (`agentName` → `agentIdentityCredential.agentName`). A claim-less query yields `[]`,
-    // which MBI treats as "reveal all" — the prior default.
+    // Reveal set: an explicit caller-supplied `revealAttribute` wins; otherwise derive minimal
+    // disclosure from the verifier's DCQL query, resolving each claim path against the presented VC
+    // so nested claims map to the right dotted path (`agentName` → `agentIdentityCredential.agentName`).
+    // An empty list is never sent: MBI reads `[]` as "reveal all". prove_identity always
+    // passes a non-empty list (the default claims when the query names none), so this only stops a
+    // caller that forgot to.
     const revealAttributes = this.present.revealAttribute ?? dcqlToRevealAttributes(input.credentialQuery, this.present.vc)
+    if (revealAttributes.length === 0) {
+      throw new Error('MbiVpAdapter: the reveal list is empty, which MBI reads as "reveal all", so nothing was presented. Name the claims to reveal.')
+    }
 
     // A challenge is answered once. The claim is taken before anything is made and given back if the attempt fails before the holder has
     // signed anything: nothing exists for that nonce then, so the challenge may still be answered. After a signature it stays.

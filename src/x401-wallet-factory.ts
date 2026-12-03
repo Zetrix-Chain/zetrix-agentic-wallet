@@ -18,7 +18,7 @@ import {
   type VcPresentInput,
 } from './clients/mbi-vp-adapter.js'
 import type { PresentedNonceStore } from './clients/presented-nonce-store.js'
-import { verifierOrigin } from './x401-audience.js'
+import { originOf, verifierOrigin } from './x401-audience.js'
 
 export interface X401WalletFactoryDeps {
   config: { oid4vpBaseUrl?: string; network: string; bindPresentation: boolean }
@@ -34,14 +34,21 @@ export interface X401WalletFactoryDeps {
   construct?: (cfg: X401WalletConfig, deps: ConstructorParameters<typeof X401Wallet>[1]) => X401Wallet
 }
 
-export function createX401WalletFactory(d: X401WalletFactoryDeps): (present: VcPresentInput) => X401Wallet {
+/**
+ * `verifierBaseUrl` is the AVG this one proof is for: the one the proof request names, after prove_identity has checked it
+ * against the service's registry card. The client fetches from and submits to it, and its origin is the audience
+ * written into the presentation. Without it the wallet falls back to its configured verifier, as before.
+ */
+export function createX401WalletFactory(d: X401WalletFactoryDeps): (present: VcPresentInput, verifierBaseUrl?: string) => X401Wallet {
   const construct = d.construct ?? ((cfg, deps) => new X401Wallet(cfg, deps))
   const bind = d.config.bindPresentation
-  // The origin of the verifier this wallet presents to, resolved the way the client resolves it (see x401-audience.ts).
-  const audience = bind ? verifierOrigin(d.config) : undefined
-  return (present) =>
-    construct(
-      { oid4vpBaseUrl: d.config.oid4vpBaseUrl, network: d.config.network as ZetrixNetwork },
+  // The origin of the configured verifier, resolved the way the client resolves it (see x401-audience.ts): the fallback only.
+  const configuredAudience = bind ? verifierOrigin(d.config) : undefined
+  return (present, verifierBaseUrl) => {
+    const base = verifierBaseUrl ?? d.config.oid4vpBaseUrl
+    const audience = !bind ? undefined : verifierBaseUrl !== undefined ? originOf(verifierBaseUrl) : configuredAudience
+    return construct(
+      { oid4vpBaseUrl: base, network: d.config.network as ZetrixNetwork },
       {
         signer: d.signer,
         vc: new MbiVpAdapter(
@@ -55,4 +62,5 @@ export function createX401WalletFactory(d: X401WalletFactoryDeps): (present: VcP
         submitAuth: d.submitAuth,
       },
     )
+  }
 }

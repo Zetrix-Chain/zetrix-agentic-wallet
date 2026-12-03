@@ -9,6 +9,7 @@ const vc = {
       agentPurpose: 'shopping',
       ownerName: 'Ali',
       ownerId: '900101-01-1234',
+      ownerIdType: 'NRIC',
       ownerVerified: 'true',
       evidenceProvider: 'MyDigital ID',
       evidenceAssuranceLevel: 'high',

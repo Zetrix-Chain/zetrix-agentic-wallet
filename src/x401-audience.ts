@@ -1,17 +1,18 @@
 /**
- * The audience a presentation is made for: the origin of the verifier THIS WALLET PRESENTS TO.
+ * Which verifier a presentation is made for, and how the AVG a proof request names is read.
  *
- * The verifier checks that a presentation names it as its audience, so a presentation made for one verifier is not accepted by another. The
- * audience is taken from the wallet's own configuration, the same verifier address the x401 client resolves and submits to, and NOT from
- * the challenge: the `request_uri` in a PROOF-REQUEST is whatever the resource server wrote. A hostile (or merely differently-hosted)
- * resource server could otherwise make the wallet sign an audience that no verifier it uses will accept, after which the challenge is spent.
+ * The verifier checks that a presentation names it as its audience, so a presentation made for one verifier is not accepted by
+ * another. Now the verifier is the AVG the PROOF-REQUEST names, accepted only after prove_identity has found that same
+ * AVG on the service's registry card (see mcp-tools.ts); the audience is that AVG's origin. Here only the form of the header is
+ * checked ({@link proofRequestTarget}); nothing in this file trusts it.
  *
- * It is an origin: `scheme://host[:port]`, lower case, the default port dropped, no path. That is the form the verifier compares with the
- * origin of its own response address, so a bare host or a full URL would never match.
+ * An audience is an origin: `scheme://host[:port]`, lower case, the default port dropped, no path. That is the form the verifier
+ * compares with the origin of its own response address, so a bare host or a full URL would never match.
  */
 import { defineConfig } from 'x401-zetrix-client'
 import type { ZetrixNetwork } from 'x401-zetrix-client'
 import { ProveRefusal } from './orchestrator/prove-refusal.js'
+import { avgUrlProblem } from './avg-host.js'
 
 /** `scheme://host[:port]` of an http(s) URL, lower case, default port dropped; undefined when it is not one. */
 export function originOf(url: string): string | undefined {
@@ -26,9 +27,9 @@ export function originOf(url: string): string | undefined {
 }
 
 /**
- * The origin of the verifier the x401 client will present to: an explicit `OID4VP_BASE_URL` when one is set, otherwise the one the client
- * derives from the network. Resolved by the client's own `defineConfig`, so the two can never disagree. Undefined when neither gives a usable
- * address, in which case the presentation is simply not bound to an audience.
+ * The origin of the verifier the x401 client would present to from the wallet's configuration alone: an explicit
+ * `oid4vpBaseUrl`, otherwise the one the client derives from the network. Only a fallback now, for a wallet built
+ * without a per-request verifier. Undefined when neither gives a usable address.
  */
 export function verifierOrigin(config: { oid4vpBaseUrl?: string; network: string }): string | undefined {
   try {
@@ -39,57 +40,63 @@ export function verifierOrigin(config: { oid4vpBaseUrl?: string; network: string
   }
 }
 
+/** The AVG a proof request names, as read from its header. */
+export interface ProofRequestTarget {
+  requestId: string
+  /** What the x401 client fetches `/v1/presentation/{id}` from and submits beside: the address before that path. */
+  avgBaseUrl: string
+  /** `scheme://host[:port]` of the AVG: compared with the registry card, and the audience the presentation is bound to. */
+  avgOrigin: string
+}
+
+const invalid = (why: string) => new ProveRefusal('INVALID_PROOF_REQUEST', `${why} Pass the header exactly as the service sent it. Nothing was presented.`)
+
 /**
- * Refuses a challenge that is not aimed at the verifier in this wallet's own configuration. The client fetches and submits to
- * the configured verifier whatever the challenge says, so this is a second line: it stops a challenge naming another host
- * before any credential work or nonce use, and tells the agent plainly why. A challenge that names no address passes.
+ * Reads the AVG out of a PROOF-REQUEST header, or refuses with INVALID_PROOF_REQUEST. `request_uri` and
+ * `verification_data.requestUri` must both be there and be the same address, an https URL with no user name, password, query or
+ * fragment, whose path ends in `/v1/presentation/{request_id}`. Its host must pass {@link avgUrlProblem} for `network`: never a
+ * private, link-local or otherwise non-public IP literal, and a loopback host (plain http allowed) only off mainnet. Host names
+ * are not resolved, so this is a check of the literal only.
+ *
+ * The header is written by the service, so passing here proves nothing about the AVG: it is only well formed. Whether that
+ * AVG may be presented to is the registry check in prove_identity.
  */
-export function assertChallengeTargetsVerifier(proofRequestHeader: string, verifierOriginValue: string): void {
+export function proofRequestTarget(proofRequestHeader: string, network: string): ProofRequestTarget {
   let decoded: unknown
   try {
     decoded = JSON.parse(Buffer.from(proofRequestHeader.trim(), 'base64url').toString('utf8'))
   } catch {
-    throw new ProveRefusal('INVALID_PROOF_REQUEST', 'The PROOF-REQUEST is not valid base64url JSON. Pass the header exactly as the service sent it.')
+    throw invalid('The PROOF-REQUEST is not valid base64url JSON.')
   }
-  if (typeof decoded !== 'object' || decoded === null || Array.isArray(decoded)) {
-    throw new ProveRefusal('INVALID_PROOF_REQUEST', 'The PROOF-REQUEST is not a JSON object. Pass the header exactly as the service sent it.')
-  }
+  if (typeof decoded !== 'object' || decoded === null || Array.isArray(decoded)) throw invalid('The PROOF-REQUEST is not a JSON object.')
   const req = decoded as Record<string, unknown>
-  if (typeof req.request_id !== 'string' || req.request_id.trim() === '') {
-    throw new ProveRefusal('INVALID_PROOF_REQUEST', 'The PROOF-REQUEST has no request_id. Pass the header exactly as the service sent it.')
-  }
+  if (typeof req.request_id !== 'string' || req.request_id.trim() === '') throw invalid('The PROOF-REQUEST has no request_id.')
+  const requestId = req.request_id
 
   const vd = req.verification_data
-  const named = [req.request_uri, typeof vd === 'object' && vd !== null ? (vd as Record<string, unknown>).requestUri : undefined]
-  for (const address of named) {
-    if (address === undefined) continue
-    const origin = typeof address === 'string' ? originOf(address) : undefined
-    if (origin !== verifierOriginValue) {
-      const shown = origin ?? (typeof address === 'string' ? address.slice(0, 80) : 'a non-text value')
-      throw new ProveRefusal(
-        'UNTRUSTED_VERIFIER',
-        `This challenge asks for a proof to be sent to ${shown}, which is not the verifier this wallet is configured to use. Nothing was presented.`,
-      )
-    }
+  const vdUri = typeof vd === 'object' && vd !== null ? (vd as Record<string, unknown>).requestUri : undefined
+  if (typeof req.request_uri !== 'string' || typeof vdUri !== 'string') {
+    throw invalid('The PROOF-REQUEST must carry both request_uri and verification_data.requestUri.')
   }
-}
+  if (req.request_uri !== vdUri) throw invalid('The PROOF-REQUEST names two different verifier addresses (request_uri and verification_data.requestUri).')
 
-/** The `request_id` of a PROOF-REQUEST header. Call after {@link assertChallengeTargetsVerifier}, which has already checked it is there. */
-export function challengeRequestId(proofRequestHeader: string): string {
+  let url: URL
   try {
-    const decoded = JSON.parse(Buffer.from(proofRequestHeader.trim(), 'base64url').toString('utf8')) as Record<string, unknown>
-    if (typeof decoded.request_id === 'string' && decoded.request_id.trim() !== '') return decoded.request_id
+    url = new URL(req.request_uri)
   } catch {
-    // fall through to the refusal below
+    throw invalid('The PROOF-REQUEST request_uri is not a URL.')
   }
-  throw new ProveRefusal('INVALID_PROOF_REQUEST', 'The PROOF-REQUEST has no request_id. Pass the header exactly as the service sent it.')
-}
+  // Before any network call: the definition is read from this address before the registry has vouched for it.
+  const hostProblem = avgUrlProblem(url, network)
+  if (hostProblem !== undefined) {
+    throw new ProveRefusal('INVALID_PROOF_REQUEST', `The PROOF-REQUEST request_uri ${hostProblem}. Nothing was presented. Tell the user; do not retry.`)
+  }
+  if (url.username !== '' || url.password !== '') throw invalid('The PROOF-REQUEST request_uri carries a user name or password.')
+  if (url.search !== '' || url.hash !== '') throw invalid('The PROOF-REQUEST request_uri carries a query or fragment.')
+  // The x401 client fetches `${base}/v1/presentation/${encodeURIComponent(id)}`: the address must be exactly that.
+  const tail = `/v1/presentation/${encodeURIComponent(requestId)}`
+  if (!url.pathname.endsWith(tail)) throw invalid('The PROOF-REQUEST request_uri is not the address of its own request (/v1/presentation/{request_id}).')
 
-/** The base URL of the verifier the x401 client presents to, resolved by the client's own `defineConfig`; undefined when there is none. */
-export function verifierBaseUrl(config: { oid4vpBaseUrl?: string; network: string }): string | undefined {
-  try {
-    return defineConfig({ oid4vpBaseUrl: config.oid4vpBaseUrl, network: config.network as ZetrixNetwork }).oid4vpBaseUrl
-  } catch {
-    return undefined
-  }
+  const avgOrigin = `${url.protocol}//${url.host}`
+  return { requestId, avgBaseUrl: `${avgOrigin}${url.pathname.slice(0, -tail.length)}`, avgOrigin }
 }

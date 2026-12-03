@@ -26,11 +26,14 @@ import { ZidResolverClient } from '../clients/zid-resolver-client'
 import { resolveIssuerProofKeys } from '../clients/resolve-issuer-proof-keys'
 import { createTools, type ToolDeps } from '../mcp-tools'
 import { createAvgPresentationClient } from '../clients/avg-presentation-client'
+import { fakeRegistry } from './helpers/fake-registry'
 import { createVerificationLink, type VerificationLinkInput } from '../orchestrator/verification-qr'
 import { renderQrPng } from '../qr-png'
 import { buildToolContent } from '../tool-result'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 const OID4VP = 'https://verifier.test/api'
 const SUBMIT_URI = `${OID4VP}/v1/presentation/submit`
@@ -54,7 +57,14 @@ describe('agentic-wallet-mcp prove_identity — end to end', () => {
   it('parses the challenge, derives the VP via MBI, signs via Wallet BE, submits, returns a PROOF-RESPONSE', async () => {
     // GET /v1/presentation/{id} — real OID4VP: ResponseWrapper + snake_case.
     const definition = {
-      object: { presentation_id: 'req-1', credential_query: {}, nonce: 'nonce-1', response_uri: SUBMIT_URI, expires_at: '2026-12-31' },
+      object: {
+        presentation_id: 'req-1',
+        credential_query: {},
+        nonce: 'nonce-1',
+        response_uri: SUBMIT_URI,
+        expires_at: '2026-12-31',
+        service: { name: 'E2E service', did: 'did:zid:e2e-service' },
+      },
     }
     // POST submit — sync-HMAC: signed_result string in the body, HMAC/timestamp in headers.
     const submitBody = { object: { signed_result: '{"presentationId":"req-1","verified":true,"status":"VERIFIED"}' } }
@@ -83,7 +93,7 @@ describe('agentic-wallet-mcp prove_identity — end to end', () => {
     const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
       const u = String(url)
       if (u.endsWith('/v1/presentation/req-1') && (init?.method ?? 'GET') === 'GET') {
-        return { ok: true, json: async () => definition } as unknown as Response
+        return new Response(JSON.stringify(definition), { status: 200, headers: { 'Content-Type': 'application/json' } })
       }
       if (u.endsWith('/wallet/hsm/sign-message')) {
         return { ok: true, json: async () => ({ errorCode: 0, data: { signBlob: 'addr-sig', publicKey: 'authpk' } }) } as unknown as Response
@@ -134,24 +144,30 @@ describe('agentic-wallet-mcp prove_identity — end to end', () => {
     })
 
     const tools = createTools({
-      config: { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:testnet', oid4vpBaseUrl: OID4VP },
+      config: { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:testnet', verifierPin: OID4VP },
       makeWallet,
-      avgPresentation: createAvgPresentationClient({ baseUrl: OID4VP, fetchImpl: fetchMock as unknown as typeof fetch }),
+      avgPresentationFor: (base) => createAvgPresentationClient({ baseUrl: base, fetchImpl: fetchMock as unknown as typeof fetch }),
+      // The service's registry card names this verifier, so the proof request naming it is trusted.
+      registry: fakeRegistry({ 'did:zid:e2e-service': { name: 'E2E service', avgUrl: OID4VP } }).dep(),
       payer: vi.fn() as never,
       subscribeDeps: { mbi: {} as never, sign: vi.fn(), pay: vi.fn(), holderDid: 'did:zid:h' },
       // The RAW contract seam the policy tools use; unused by this flow but required by ToolDeps.
       chainQuery: vi.fn().mockResolvedValue({ errorCode: 0, result: { query_rets: [] } }),
+      // Required by ToolDeps, unused by this flow.
+      queryContract: vi.fn(),
       createAccount: vi.fn(),
+      saveAccount: vi.fn(),
+      checkActivationStatus: vi.fn(),
+      sleep: async () => {},
     })
 
-    // The query names no claim, so every claim would go: the holder id is outside the defaults, so the owner is asked first,
-    // and nothing reaches MBI or the HSM until the yes comes back.
-    const ask = (await tools.prove_identity({ proofRequest: proofRequestHeader(), vc: heldVc })) as unknown as { status: string; consentId: string; personalClaims: string[] }
-    expect(ask.status).toBe('OWNER_CONSENT_REQUIRED')
-    expect(ask.personalClaims).toEqual(['id'])
-    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/vp/ext/create'))).toBe(false)
-
-    const out = await tools.prove_identity({ proofRequest: proofRequestHeader(), vc: heldVc, ownerConsent: { consentId: ask.consentId, approved: true } })
+    // The query names no claim, so the credential's default claims go (never every claim, which an empty list would mean to MBI).
+    // They are shared without asking, so no question comes back.
+    const out = (await tools.prove_identity({ proofRequest: proofRequestHeader(), vc: heldVc })) as unknown as {
+      verified: boolean
+      presentationId: string
+      proofResponseHeader: string
+    }
 
     expect(out.verified).toBe(true)
     expect(out.presentationId).toBe('req-1')
@@ -160,7 +176,12 @@ describe('agentic-wallet-mcp prove_identity — end to end', () => {
     // MBI was driven create → submit(includeVp:true); Wallet BE signed one request-bound login per
     // /ext call, the VP blob, and (separately) the holder-binding nonce.
     const createCall = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/v1/vp/ext/create'))
-    expect(JSON.parse((createCall![1] as RequestInit).body as string)).toEqual({ vc: heldVc, revealAttributes: [], nonce: 'nonce-1', audience: 'https://verifier.test' })
+    expect(JSON.parse((createCall![1] as RequestInit).body as string)).toEqual({
+      vc: heldVc,
+      revealAttributes: ['verifiedAiBirthcert.agentName', 'verifiedAiBirthcert.ownerVerified'],
+      nonce: 'nonce-1',
+      audience: 'https://verifier.test',
+    })
     const submitCall = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/v1/vp/ext/submit'))
     expect(JSON.parse((submitCall![1] as RequestInit).body as string)).toEqual({
       blobId: 'b1', signedBlob: 'sig', publicKey: 'edpk', includeVp: true,
@@ -198,7 +219,7 @@ describe('agentic-wallet-mcp prove_identity — end to end', () => {
 
     // The same challenge is not answered twice, and the refusal comes before anything else is asked of MBI or the HSM.
     const callsBefore = fetchMock.mock.calls.length
-    await expect(tools.prove_identity({ proofRequest: proofRequestHeader(), vc: heldVc, ownerConsent: { consentId: ask.consentId, approved: true } })).rejects.toMatchObject({
+    await expect(tools.prove_identity({ proofRequest: proofRequestHeader(), vc: heldVc })).rejects.toMatchObject({
       cause: expect.objectContaining({ message: expect.stringMatching(/already been answered/) }),
     })
     const newCalls = fetchMock.mock.calls.slice(callsBefore).map(([u]) => String(u))

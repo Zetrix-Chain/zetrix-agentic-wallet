@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { SsivcClient, SsivcError } from '../clients/ssivc-client'
+import { rejectionOf } from './helpers/rejection-of'
 
 const ssivc = new SsivcClient('https://ssivc.test/api')
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 function resp(status: number, body: unknown, headers: Record<string, string> = {}) {
   const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]))
@@ -66,7 +69,7 @@ describe('SsivcClient.quoteSession', () => {
 
   it('throws a validation error for a 422, with SSIVC\'s status code', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(resp(422, { status_code: '22', errors: { publicKey: 'The public key field is required.' } })))
-    const err = await ssivc.quoteSession(quoteBody).catch((e: unknown) => e as SsivcError)
+    const err = await rejectionOf<SsivcError>(ssivc.quoteSession(quoteBody))
     expect(err).toBeInstanceOf(SsivcError)
     expect(err.kind).toBe('validation')
     expect(err.statusCode).toBe('22')
@@ -77,7 +80,7 @@ describe('SsivcClient.quoteSession', () => {
     ['55', 'Session data expired. Please try again.'],
   ])('throws for SSIVC status code %s, the same errors /sessions gives', async (code, message) => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(resp(400, { status_code: code, errors: [message] })))
-    const err = await ssivc.quoteSession(quoteBody).catch((e: unknown) => e as SsivcError)
+    const err = await rejectionOf<SsivcError>(ssivc.quoteSession(quoteBody))
     expect(err).toBeInstanceOf(SsivcError)
     expect(err.statusCode).toBe(code)
     expect(err.message).toContain(message)
@@ -135,7 +138,7 @@ describe('SsivcClient.startSession', () => {
 
   it('classifies a taken name as agent_name_in_use', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(resp(409, { status_code: '26', errors: ['agent name already in use'] })))
-    const err = await ssivc.startSession(sessionBody).catch((e: unknown) => e as SsivcError)
+    const err = await rejectionOf<SsivcError>(ssivc.startSession(sessionBody))
     expect(err.kind).toBe('agent_name_in_use')
   })
 

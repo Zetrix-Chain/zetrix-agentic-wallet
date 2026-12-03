@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { acquireCreationLock, createFsCreationLock, CreationLockTimeoutError, type CreationLockDeps } from '../account-lock'
 import type { StoredAccount } from '../clients/account-store'
+import { rejectionOf } from './helpers/rejection-of'
 
 const account: StoredAccount = { zetrixAddress: 'ZTX3First', holderDid: 'did:zid:first', hsmPassword: 'pw', createdAt: 'now' }
 
@@ -71,7 +72,7 @@ describe('acquireCreationLock', () => {
 
   it('names the lock file in the timeout message so it can be deleted by hand', async () => {
     const { deps } = fakeDeps({ lockTaken: true })
-    const err = await acquireCreationLock(deps, { lockName: 'account.mainnet.json.lock', pollMs: 1000, waitMs: 1000 }).catch((e: unknown) => e as Error)
+    const err = await rejectionOf<Error>(acquireCreationLock(deps, { lockName: 'account.mainnet.json.lock', pollMs: 1000, waitMs: 1000 }))
     expect(err.message).toContain('account.mainnet.json.lock')
   })
 })

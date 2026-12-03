@@ -162,17 +162,17 @@ export interface SubscribeOpts {
   /**
    * Alone, this does NOT pay again — if a valid VC is already cached it is a request to be SHOWN
    * that credential (not consent to replace it; see `confirmReplaceExistingVc`), so nothing is paid
-   * and no new credential is issued. Has no effect at all when nothing valid is cached: that case
-   * has always paid and issued fresh regardless of this flag.
+   * and no new credential is issued. The same holds for an EXPIRED cached VC: it is
+   * replaced only with `confirmReplaceExistingVc` too. Has no effect when nothing is cached.
    */
   forceReissue?: boolean
   /**
-   * Exact `vcId` of a currently-valid cached VC that the holder wants replaced anyway. Required,
-   * together with `forceReissue: true`, to actually pay and reissue over a still-valid cached VC —
+   * Exact `vcId` of a cached VC, still valid or expired, that the holder wants replaced. Required,
+   * together with `forceReissue: true`, to actually pay and reissue over a cached VC —
    * the same "must echo the id you were shown" pattern as
    * `request_ai_birthcert_verification`'s field of the same name, so a caller cannot decide to
-   * replace a still-good credential without the holder having actually seen it first. Ignored (and
-   * unnecessary) when nothing valid is cached, or when `forceReissue` is not set.
+   * replace a credential without the holder having actually seen it first. Ignored (and
+   * unnecessary) when nothing is cached, or when `forceReissue` is not set.
    */
   confirmReplaceExistingVc?: string
   /**
@@ -245,6 +245,14 @@ export interface SubscribeResult {
    * hit can never be mistaken for (or summed as) a fresh charge.
    */
   originalPayment?: { txHash?: string; asset?: string; amount?: string }
+  /**
+   * Set when the wallet holds this credential but it has EXPIRED, and the call stopped to ask before replacing it:
+   * `vcId` names it, nothing was paid. Replacing it takes `forceReissue: true` plus
+   * `confirmReplaceExistingVc` set to exactly that `vcId`, as for a still-valid one.
+   */
+  expired?: true
+  /** With `expired`: the expired credential's validity end, when known. */
+  validUntil?: string
   /**
    * The payment that had already been made when issuance failed. Phase 2 (`applySettle`) runs
    * *after* the x402 payment is on chain, so a failure there — e.g. MBI 4006 "Facilitator
@@ -492,6 +500,17 @@ function describeDifference(d: { attribute: string; held: unknown; requested: un
 }
 
 /**
+ * The id a caller must echo back to replace a cached VC: its `vcId`, else the VC document's own `id`, else none. A cache
+ * entry with no usable `vcId` (an older record, a writer that omitted it, or a non-string/empty value) falls back to the
+ * `id` every VC carries (mirrors resolveVcPassImagePaths's own use of `vcId` for quarantine lookups).
+ */
+function confirmableVcIdOf(cached: { vcId?: unknown; vc?: unknown }): string | undefined {
+  const cachedVcId = typeof cached.vcId === 'string' && cached.vcId ? cached.vcId : undefined
+  const rawBodyId = typeof cached.vc === 'object' && cached.vc !== null ? (cached.vc as { id?: unknown }).id : undefined
+  return cachedVcId ?? (typeof rawBodyId === 'string' && rawBodyId ? rawBodyId : undefined)
+}
+
+/**
  * The next step for every result: an issued credential is shown; a result that did not go ahead is relayed.
  * A result that already says (a price stop, a credential already held) keeps its own, and a dry run carries none: the
  * caller asked only for the price.
@@ -555,6 +574,34 @@ async function subscribeAndIssueInner(deps: SubscribeDeps, opts: SubscribeOpts):
   // than immediately acting on it (see below): a caller must still be shown what it would replace.
   if (deps.cache && !opts.dryRun) {
     const cached = await deps.cache.get(opts.templateId)
+    // An EXPIRED held credential is not reissued over silently either: the new one replaces it, so the
+    // owner is asked first, naming it, with the same forceReissue + exact-id confirmation a still-valid one needs. One with
+    // no id at all cannot be named or confirmed; it is dead and is reissued as before.
+    if (cached && !isVcValid(cached)) {
+      const expiredVcId = confirmableVcIdOf(cached)
+      if (expiredVcId && !(opts.forceReissue && opts.confirmReplaceExistingVc === expiredVcId)) {
+        const date = cached.validUntil ? cached.validUntil.slice(0, 10) : undefined
+        return {
+          issued: false,
+          expired: true,
+          vcId: expiredVcId,
+          ...(cached.validUntil ? { validUntil: cached.validUntil } : {}),
+          reason:
+            `This wallet holds a credential for this template that has expired` +
+            (cached.validUntil ? ` (valid until ${cached.validUntil})` : '') +
+            ` (credential id ${expiredVcId}). Nothing was paid and no new credential was issued. A new one replaces it, so ` +
+            `ask the user first, naming this credential. Call subscribe_and_issue again with forceReissue set to true AND ` +
+            `confirmReplaceExistingVc set to exactly "${expiredVcId}" only if the user explicitly agrees to replace it.`,
+          nextStep: 'ask_user_whether_to_replace',
+          askUser:
+            `You have this credential already (credential id ${expiredVcId}), but it ` +
+            (date ? `expired on ${date}` : 'has expired') +
+            `. A new one replaces it. Do you want to replace it?`,
+          ...(schema ? { schema } : {}),
+        }
+      }
+      // else: confirmed (or nothing nameable) — fall through to pay + issue fresh.
+    }
     if (cached && isVcValid(cached)) {
       // Serving from cache costs nothing, so txHash/paidAsset/amountPaid stay unset — they
       // describe the original issuance, not this call, and reporting them at the top level
@@ -587,9 +634,7 @@ async function subscribeAndIssueInner(deps: SubscribeDeps, opts: SubscribeOpts):
         // resolveVcPassImagePaths's own use of `vcId` for quarantine lookups), and if even THAT is
         // unavailable, refuse to replace it automatically at all rather than silently spend over an
         // unconfirmable credential.
-        const cachedVcId = typeof cached.vcId === 'string' && cached.vcId ? cached.vcId : undefined
-        const rawBodyId = typeof cached.vc === 'object' && cached.vc !== null ? (cached.vc as { id?: unknown }).id : undefined
-        const confirmableVcId = cachedVcId ?? (typeof rawBodyId === 'string' && rawBodyId ? rawBodyId : undefined)
+        const confirmableVcId = confirmableVcIdOf(cached)
 
         if (!confirmableVcId) {
           return {
@@ -619,7 +664,7 @@ async function subscribeAndIssueInner(deps: SubscribeDeps, opts: SubscribeOpts):
               `forceReissue set to true AND confirmReplaceExistingVc set to exactly "${confirmableVcId}" ` +
               `only if the user explicitly wants to replace it.`,
             nextStep: 'ask_user_whether_to_replace',
-            askUser: 'You already have this credential, and it is still valid. Do you want to replace it?',
+            askUser: `You already have this credential (credential id ${confirmableVcId}), and it is still valid. Do you want to replace it?`,
             ...cacheHitFields,
             // Overrides cacheHitFields.vcId (which may be absent/non-string on the fallback path
             // above) with the exact id the message just told the caller to echo back.
