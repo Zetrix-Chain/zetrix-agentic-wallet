@@ -11,7 +11,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 export interface CachedVc {
@@ -32,6 +32,8 @@ export interface VcCacheStore {
   get(templateId: string): Promise<CachedVc | null>
   set(templateId: string, entry: CachedVc): Promise<void>
   list(): Promise<CachedVc[]>
+  /** Drops the entry for this templateId. Nothing cached under it is not an error. */
+  remove(templateId: string): Promise<void>
 }
 
 function cacheFileName(templateId: string): string {
@@ -88,6 +90,11 @@ export function createFsVcCache(baseDir: string): VcCacheStore {
           }),
       )
       return entries.filter((e): e is CachedVc => e !== null)
+    },
+
+    async remove(templateId) {
+      // force: a missing file or directory is already the state asked for.
+      await rm(join(baseDir, cacheFileName(templateId)), { force: true })
     },
   }
 }

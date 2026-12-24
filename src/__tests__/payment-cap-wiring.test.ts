@@ -79,7 +79,7 @@ describe('buildSettlementWiring', () => {
       maxSettlementAttempts: 7,
       settlementWaitBudgetMs: 12_345,
       settlementStuckAfterMs: 678_000,
-      aiBirthcertVerifiedTemplateId: 'tpl-verified',
+      agentCertVerifiedTemplateId: 'tpl-verified',
     })
 
     expect(wiring).toEqual({
@@ -98,7 +98,7 @@ describe('buildSettlementWiring', () => {
       maxSettlementAttempts: 20,
       settlementWaitBudgetMs: 90_000,
       settlementStuckAfterMs: 600_000,
-      aiBirthcertVerifiedTemplateId: 'tpl',
+      agentCertVerifiedTemplateId: 'tpl',
     })
 
     expect(wiring.maxSettlementAttempts).toBe(20)

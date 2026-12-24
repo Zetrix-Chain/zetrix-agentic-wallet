@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { avgPresentationClientAt, createAvgPresentationClient, isExpiredRequestError, MAX_DEFINITION_CHARS } from '../clients/avg-presentation-client.js'
+import { avgPresentationClientFor, createAvgPresentationClient, isExpiredRequestError, MAX_DEFINITION_CHARS } from '../clients/avg-presentation-client.js'
 import { endlessStream } from './helpers/endless-stream.js'
 
 const BASE = 'https://avg.test'
@@ -12,7 +12,7 @@ const definition = (over: Record<string, unknown> = {}) => ({
     nonce: 'n1',
     response_uri: `${BASE}/v1/presentation/submit`,
     state: 'st-1',
-    service: { name: 'Acme Shop', did: 'did:zid:acme' },
+    service: { name: 'Acme Shop' },
     ...over,
   },
 })
@@ -23,10 +23,10 @@ describe('AVG presentation client', () => {
     const fetchImpl = vi.fn().mockResolvedValue(json(200, definition()))
     const out = await createAvgPresentationClient({ baseUrl: `${BASE}/`, fetchImpl }).preview('req-1')
     expect(fetchImpl).toHaveBeenCalledWith(`${BASE}/v1/presentation/req-1`, expect.objectContaining({ method: 'GET' }))
-    expect(out).toEqual({ credentialQuery: definition().object.credential_query, serviceName: 'Acme Shop', serviceDid: 'did:zid:acme', state: 'st-1' })
+    expect(out).toEqual({ credentialQuery: definition().object.credential_query, serviceName: 'Acme Shop', state: 'st-1' })
   })
 
-  // The AVG is named by the service's header and not yet checked when the definition is read, so the read is harmless.
+  // The definition read is kept harmless: no credentials, no redirects, a time limit.
   it('reads with no credentials, follows no redirect, and has a time limit', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(json(200, definition()))
     await createAvgPresentationClient({ baseUrl: BASE, fetchImpl }).preview('req-1')
@@ -56,11 +56,6 @@ describe('AVG presentation client', () => {
   it('a 200 with no body is a definition it cannot read', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(new Response(null, { status: 200 }))
     await expect(createAvgPresentationClient({ baseUrl: BASE, fetchImpl }).preview('req-1')).rejects.toThrow(/cannot read/)
-  })
-
-  it('a service without a did:zid comes back without one, for the caller to refuse', async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(json(200, definition({ service: { name: 'Acme Shop' } })))
-    expect((await createAvgPresentationClient({ baseUrl: BASE, fetchImpl }).preview('req-1')).serviceDid).toBeUndefined()
   })
 
   it('PROOF_REQUEST_EXPIRED on the gateway\'s 410', async () => {
@@ -118,12 +113,12 @@ describe('isExpiredRequestError', () => {
   })
 })
 
-describe('avgPresentationClientAt (the wiring in main)', () => {
-  it('reads from the AVG at the base the proof request named', async () => {
+describe('avgPresentationClientFor (the wiring in main)', () => {
+  it('reads from the same verifier the x401 client presents to', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(200, definition()))
     try {
-      await avgPresentationClientAt('https://avg-other.example/gw').preview('req-1')
-      expect(String(fetchSpy.mock.calls[0]![0])).toBe('https://avg-other.example/gw/v1/presentation/req-1')
+      await avgPresentationClientFor({ oid4vpBaseUrl: 'https://avg.myegdev2.com', network: 'zetrix:testnet' })!.preview('req-1')
+      expect(String(fetchSpy.mock.calls[0]![0])).toBe('https://avg.myegdev2.com/v1/presentation/req-1')
     } finally {
       fetchSpy.mockRestore()
     }

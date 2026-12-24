@@ -75,8 +75,11 @@ interface OwnershipRecord {
  * everything for the same reason.
  *
  * A refuse-all cap that NAMES an asset (`{"*":"0","JMYR":"0"}`) is still forwarded — nothing ever
- * generated that shape, so it can only have been typed deliberately. That is how to express "refuse
- * everything" now that the bare value is read as a leftover.
+ * generated that shape, so it can only have been typed deliberately.
+ *
+ * Since wallet 1.1.0 the wallet's own default is `{"*":"0"}` too, so dropping the bare value no longer
+ * changes what is paid: either way nothing above 0 is. The one remaining difference is that an explicit
+ * cap is never stood aside by an on-chain spending policy, while the default is.
  */
 function isLegacyRefuseAllCap(caps: Record<string, string>): boolean {
   const keys = Object.keys(caps)

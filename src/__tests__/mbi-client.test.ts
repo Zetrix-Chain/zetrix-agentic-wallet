@@ -328,7 +328,7 @@ describe('MbiClient', () => {
   // Confirmed live against MBI (2026-08-17): a 2xx response whose `data` field is not an array
   // (observed transiently right as an async issuance was still landing) must not be handed to a
   // caller expecting MbiVcEntry[] — that produced a raw, undiagnosable
-  // "entries.find is not a function" crash in checkAiBirthcertVerification instead of a clean error.
+  // "entries.find is not a function" crash in checkAgentCertVerification instead of a clean error.
   it('downloadVcs throws MbiError carrying the 2xx status when the body of a 2xx is not JSON', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<html>not json</html>', { status: 200 })))
     await expect(
@@ -479,5 +479,15 @@ describe('MbiClient request timeout', () => {
       await expect(mbi.quote('did:zid:nope', { preflight: 'quote-only' })).rejects.toThrow(MbiError)
       await expect(mbi.quote('did:zid:nope', { preflight: 'quote-only' })).rejects.toThrow(/Template not found/)
     })
+  })
+})
+
+describe('MbiClient.error keeps data as details', () => {
+  it('carries the response data (MBI 1002 per-credential list) on MbiError.details', async () => {
+    const data = [{ queryId: 'q1', vcId: 'v1', code: 'VC_REVOKED', message: 'revoked' }]
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(resp(400, { status: 1002, message: 'bad', data })))
+    const err = await mbi.createVp({ vc: {}, revealAttributes: ['a'] }, sign()).catch((e: MbiError) => e)
+    expect((err as MbiError).mbiStatus).toBe(1002)
+    expect((err as MbiError).details).toEqual(data)
   })
 })

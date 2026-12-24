@@ -3,7 +3,7 @@
  * JSON.stringify semantics (unescaped `/`, unescaped unicode, undefined-valued keys omitted),
  * matching PHP's `JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE` byte-for-byte given the same
  * key order. Used to build the exact bytes myid's SSIVC API re-derives when verifying a
- * `signedData` detached signature — see verify-ai-birthcert.ts.
+ * `signedData` detached signature — see verify-agent-cert.ts.
  */
 export function canonicalizeJson(value: unknown): string {
   if (Array.isArray(value)) {

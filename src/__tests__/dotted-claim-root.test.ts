@@ -8,7 +8,7 @@ import { dcqlToRevealAttributes, resolveRevealPath, unresolvedRevealPaths } from
 import { defaultRevealFor } from '../default-reveal.js'
 import { defaultClaimsFor, presentedCredentialKind, proofRevealList } from '../orchestrator/default-claims.js'
 import { disclosedClaims, personalClaims } from '../orchestrator/disclosure-consent.js'
-import { isVerifiedBirthcert } from '../orchestrator/present-credential.js'
+import { isVerifiedAgentCert } from '../orchestrator/present-credential.js'
 
 const MAINNET = 'zetrix:mainnet'
 const V = 'verifiedAgentCert1.0.0'
@@ -36,11 +36,11 @@ const query = (...paths: string[][]) => ({ credentials: [{ id: 'tpl', claims: pa
 
 describe('recognising a mainnet Agent Cert by its root', () => {
   it('a Verified one is presentable', () => {
-    expect(isVerifiedBirthcert(verified)).toBe(true)
+    expect(isVerifiedAgentCert(verified)).toBe(true)
   })
 
   it('a Verified one whose owner was not verified is not', () => {
-    expect(isVerifiedBirthcert({ credentialSubject: { [V]: { agentName: 'Bot', ownerVerified: 'false' } } })).toBe(false)
+    expect(isVerifiedAgentCert({ credentialSubject: { [V]: { agentName: 'Bot', ownerVerified: 'false' } } })).toBe(false)
   })
 
   it('names each kind', () => {
@@ -49,7 +49,7 @@ describe('recognising a mainnet Agent Cert by its root', () => {
   })
 
   it('does not accept a root of a version it does not know', () => {
-    expect(isVerifiedBirthcert({ credentialSubject: { 'verifiedAgentCert9.9.9': { ownerVerified: 'true' } } })).toBe(false)
+    expect(isVerifiedAgentCert({ credentialSubject: { 'verifiedAgentCert9.9.9': { ownerVerified: 'true' } } })).toBe(false)
     expect(presentedCredentialKind({ credentialSubject: { 'basicAgentCert9.9.9': { agentName: 'Bot' } } })).toBeUndefined()
   })
 })

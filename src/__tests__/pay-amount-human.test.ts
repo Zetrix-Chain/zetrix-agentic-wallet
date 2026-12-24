@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { createPayer, humanAmountPaid } from '../orchestrator/pay'
 import { resolveAssetInfo, type ContractQuery } from '../clients/token-info-client'
+import { publicLookup } from './helpers/public-lookup'
 
 /**
  * After a payment, pay_and_fetch says what was paid in whole tokens with the symbol, as wallet_status's `display`
@@ -23,7 +24,7 @@ async function payFor(asset: string, amount: string, query: ContractQuery) {
     .mockResolvedValueOnce({ status: 402, json: async () => ({ accepts: [{ scheme: 'exact', asset, payTo: 'ZTX3pay', maxAmountRequired: amount }] }) })
     .mockResolvedValueOnce({ status: 200, text: async () => 'data' })
   // Wired as index.ts wires it.
-  const payer = createPayer({ pay: async () => 'HDR', resolveAsset: (a) => resolveAssetInfo(a, query), fetchFn: fetchFn as never })
+  const payer = createPayer({ pay: async () => 'HDR', resolveAsset: (a) => resolveAssetInfo(a, query), fetchFn: fetchFn as never, lookup: publicLookup })
   return payer({ url: 'https://api.test/block-height' })
 }
 

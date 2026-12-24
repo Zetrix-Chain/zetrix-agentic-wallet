@@ -2,7 +2,7 @@
   "id": "zetrix-agentic-wallet",
   "name": "Zetrix Agentic Wallet",
   "description": "Zetrix identity, verifiable-credential and pay-per-use wallet tools for agents. It also sends tokens to a destination the user names and creates, updates and removes on-chain spending policies, each only after the user confirms the exact amount, destination and fee.",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "activation": {
     "onStartup": true
   },
@@ -43,7 +43,7 @@
     },
     "maxPaymentAmount": {
       "label": "Maximum payment per call",
-      "help": "Maximum per payment, in the token's raw units. Simplest form is one limit for everything: {\"*\":\"1000000000\"}. To limit per token, use \"ZTX\" for the native coin and either the token ticker (e.g. \"JMYR\") or its contract address — if you write both, the contract address wins. Leave this EMPTY to use the wallet's own default, which allows exactly the AI Birthcert fee (1 JMYR) on both testnet and mainnet and refuses everything else. Note the limit applies per payment, not as a running total. To refuse every payment deliberately, name a token as well (e.g. {\"*\":\"0\",\"JMYR\":\"0\"}) — a bare {\"*\":\"0\"} is read as a leftover from an older version and ignored."
+      "help": "Maximum per payment, in the token's raw units. Simplest form is one limit for everything: {\"*\":\"1000000000\"}. To limit per token, use \"ZTX\" for the native coin and either the token ticker (e.g. \"JMYR\") or its contract address — if you write both, the contract address wins. Leave this EMPTY to use the wallet's own default, which pays nothing: every payment above 0 is refused on both testnet and mainnet, and free credentials still work. Set it to allow paid calls, e.g. {\"JMYR\":\"1000000\",\"*\":\"0\"} for up to 1 JMYR per payment. Note the limit applies per payment, not as a running total."
     },
     "zetrixAddress": {
       "label": "Existing holder address (optional)",

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { createTools, type ToolDeps } from '../mcp-tools'
 import type { HttpGet } from '../clients/registry-client'
+import type { CardPolicySnapshotStore } from '../clients/card-policy-cache'
 
 const ID = '0b6f6c0e-3c1a-4f7e-9d2a-5a1b2c3d4e5f'
 const ITEM = {
@@ -21,12 +22,33 @@ function reply(status: number, body: unknown): ReturnType<HttpGet> {
   return Promise.resolve({ ok: status < 300, status, headers: { get: () => null }, body: new Response(JSON.stringify(body)).body })
 }
 
-function tools(get?: HttpGet, timeoutMs?: number) {
+function tools(get?: HttpGet, timeoutMs?: number, cardPolicySnapshots?: CardPolicySnapshotStore) {
   return createTools({
     config: { holderDid: 'did:zid:me', zetrixAddress: 'ZTX3me', network: 'zetrix:testnet' },
     ...(get ? { registry: { baseUrl: 'https://agent-registry.myegdev2.com', get, timeoutMs } } : {}),
+    ...(cardPolicySnapshots ? { cardPolicySnapshots } : {}),
   } as unknown as ToolDeps)
 }
+
+const CARD = {
+  name: 'Weather MCP',
+  description: 'Forecasts.',
+  services: [{ name: 'MCP', endpoint: 'https://weather.example.com/mcp' }, { name: 'DID', endpoint: 'did:zid:w' }],
+  x402Support: false,
+  active: true,
+  supportedTrust: [],
+  zetrix: {
+    entryType: 'mcp_server',
+    listingState: 'Listed',
+    registryController: 'Telco B',
+    capabilityTags: [],
+    requiredCredential: 'basic',
+    allowedClaims: ['agentName'],
+    didZid: { did: 'did:zid:w' },
+  },
+}
+const POLICY = { templateDID: 'did:zid:tpl', serviceVersion: '1.0.0', tier1: [{ tool: 'forecast', endpoint: '/forecast', description: 'Get a forecast' }] }
+const withPolicy = (policy: unknown) => ({ ...CARD, zetrix: { ...CARD.zetrix, policy } })
 
 describe('search_registry', () => {
   it('returns the listed matches', async () => {
@@ -88,6 +110,40 @@ describe('get_registry_entry', () => {
       entry: { id: ID, endpoint: 'https://weather.example.com/mcp', type: 'mcp_server' },
       agentCard: { protocol: 'MCP', protocolVersion: null },
     })
+  })
+
+  it('returns policy null for a card without one, saving nothing', async () => {
+    const put = vi.fn(async () => 'saved' as const)
+    const out = await tools(() => reply(200, CARD), undefined, { put, get: async () => null }).get_registry_entry({ id: ID })
+    expect(out).toMatchObject({ found: true, policy: null })
+    expect(out).not.toHaveProperty('policyProblem')
+    expect(put).not.toHaveBeenCalled()
+  })
+
+  it('returns the card policy and saves it as the registry sent it, under the service did:zid', async () => {
+    const put = vi.fn(async () => 'saved' as const)
+    const out = await tools(() => reply(200, withPolicy(POLICY)), undefined, { put, get: async () => null }).get_registry_entry({ id: ID })
+    expect(out).toMatchObject({
+      found: true,
+      policy: { templateDid: 'did:zid:tpl', serviceVersion: '1.0.0', tools: [{ tool: 'forecast', tier: '1', endpoint: '/forecast', ownerSettings: [] }] },
+    })
+    expect(put).toHaveBeenCalledWith('did:zid:w', POLICY)
+  })
+
+  it('still returns the entry when the policy cannot be saved', async () => {
+    const put = vi.fn(async () => {
+      throw new Error('EACCES')
+    })
+    const out = await tools(() => reply(200, withPolicy(POLICY)), undefined, { put, get: async () => null }).get_registry_entry({ id: ID })
+    expect(out).toMatchObject({ found: true, policy: { serviceVersion: '1.0.0' } })
+  })
+
+  it('returns the entry with policyProblem, saving nothing, when the card policy cannot be read', async () => {
+    const put = vi.fn(async () => 'saved' as const)
+    const bad = { ...POLICY, tier0: [{ tool: 'look', endpoint: '/look', description: 'Look', ownerSettings: { type: 'object', properties: {} } }] }
+    const out = await tools(() => reply(200, withPolicy(bad)), undefined, { put, get: async () => null }).get_registry_entry({ id: ID })
+    expect(out).toMatchObject({ found: true, entry: { id: ID }, policy: null, policyProblem: expect.stringContaining('cannot have owner settings') })
+    expect(put).not.toHaveBeenCalled()
   })
 
   it('reports a suspended entry as not active, with no endpoint', async () => {

@@ -69,6 +69,20 @@ describe('createFsVcCache', () => {
     expect(all).toHaveLength(1)
   })
 
+  it('remove() drops the entry for that templateId and leaves the others', async () => {
+    const cache = createFsVcCache(dir)
+    await cache.set(templateId, { templateId, vc: {}, issuedAt: '2026-07-23T00:00:00Z' })
+    await cache.set('did:zid:other', { templateId: 'did:zid:other', vc: {}, issuedAt: '2026-07-23T00:00:00Z' })
+    await cache.remove(templateId)
+    expect(await cache.get(templateId)).toBeNull()
+    expect((await cache.list()).map((e) => e.templateId)).toEqual(['did:zid:other'])
+  })
+
+  it('remove() of a templateId never cached, or before the directory exists, does nothing', async () => {
+    await expect(createFsVcCache(dir).remove(templateId)).resolves.toBeUndefined()
+    await expect(createFsVcCache(join(dir, 'never-created')).remove(templateId)).resolves.toBeUndefined()
+  })
+
   it('creates the cache directory and file as owner-only (0700/0600), not world-readable', async () => {
     const baseDir = join(dir, 'fresh-cache-dir')
     const cache = createFsVcCache(baseDir)

@@ -3,39 +3,40 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  requestAiBirthcertVerification,
-  checkAiBirthcertVerification,
+  requestAgentCertVerification,
+  checkAgentCertVerification,
   clearStuckPaymentReceipt,
   findUnusedVerificationPayment,
-  type VerifyAiBirthcertDeps,
-} from '../orchestrator/verify-ai-birthcert'
+  type VerifyAgentCertDeps,
+} from '../orchestrator/verify-agent-cert'
 import { PaymentReadinessError } from '../payment-readiness'
 import { PaymentCapError } from '../payment-guard'
 import { SsivcError } from '../clients/ssivc-client'
 import { MbiClient } from '../clients/mbi-client'
+import { createFsIdentityPairStore } from '../clients/identity-pair-store'
 import { orderAccepts } from '../accept-selection'
 import { quoteOf, QuoteBook } from '../price-confirmation'
 import { confirmedInput, verificationBindingFor } from './helpers/confirmed-quote'
 import { expectVariant } from './helpers/expect-variant'
 
-// Mirrors the (unexported) noAutoRecheckMessage() in verify-ai-birthcert.ts, whose wording depends
+// Mirrors the (unexported) noAutoRecheckMessage() in verify-agent-cert.ts, whose wording depends
 // on how much time is actually left on the link.
 const NO_AUTO_RECHECK_MESSAGE =
   'Tell the user: "No automatic re-check happens on this end. Please message me again — once you ' +
-  'have completed MyDigital ID verification, or after a few minutes — and I will check the status ' +
+  'have completed the identity check, or after a few minutes — and I will check the status ' +
   'then."'
 const NO_AUTO_RECHECK_MESSAGE_EXPIRED =
-  'Tell the user: "This verification link has already expired, so completing MyDigital ID ' +
-  'verification on it will not work now. No automatic re-check happens on this end — please ' +
+  'Tell the user: "This verification link has already expired, so completing the identity ' +
+  'check on it will not work now. No automatic re-check happens on this end — please ' +
   'message me back so a new verification link can be started."'
-// Mirrors NO_NEW_PAYMENT_SAME_LINK in verify-ai-birthcert.ts.
+// Mirrors NO_NEW_PAYMENT_SAME_LINK in verify-agent-cert.ts.
 const NO_NEW_PAYMENT_SAME_LINK =
   'No new payment was made on this call: this is the same link as before, still open, and already ' +
   'paid for. Do not tell the user they paid again. '
 
 
 /**
- * The confirmation a test passes so the call reaches the payment it is about: the quote of
+ * The confirmation a test passes so the call reaches the payment it is about (option A): the quote of
  * the option the wallet would pay, read from the test's own challenge mock WITHOUT calling it (no call is recorded, so
  * call-count assertions are unaffected). Falls back to SAMPLE_ACCEPT when the mock has no persistent implementation.
  */
@@ -51,12 +52,12 @@ async function confirmFor(deps: unknown, prefer?: 'sponsored' | 'self') {
 async function requestConfirmed(deps: unknown, input: unknown) {
   const i = input as Record<string, unknown>
   const book = (deps as { quoteBook?: QuoteBook }).quoteBook
-  return requestAiBirthcertVerification(deps as never, confirmedInput(i, verificationBindingFor(i), book) as never)
+  return requestAgentCertVerification(deps as never, confirmedInput(i, verificationBindingFor(i), book) as never)
 }
 
 let passImagesDir: string
 beforeEach(() => {
-  passImagesDir = mkdtempSync(join(tmpdir(), 'verify-ai-birthcert-vc-pass-image-test-'))
+  passImagesDir = mkdtempSync(join(tmpdir(), 'verify-agent-cert-vc-pass-image-test-'))
 })
 afterEach(() => {
   rmSync(passImagesDir, { recursive: true, force: true })
@@ -108,12 +109,12 @@ function makeDeps(overrides: Partial<Record<string, unknown>> = {}) {
     },
     ...overrides,
   }
-  // Optional deps a test may set after construction, typed from VerifyAiBirthcertDeps so they cannot drift.
-  const settable = deps as typeof deps & Partial<Pick<VerifyAiBirthcertDeps, 'sleep' | 'settlementStuckAfterMs'>>
+  // Optional deps a test may set after construction, typed from VerifyAgentCertDeps so they cannot drift.
+  const settable = deps as typeof deps & Partial<Pick<VerifyAgentCertDeps, 'sleep' | 'settlementStuckAfterMs'>>
   return { deps: settable, createSessionChallenge, createSessionSettle, createSessionWithReceipt, getSession, signHexBlob, pay, sessionStore }
 }
 
-describe('requestAiBirthcertVerification', () => {
+describe('requestAgentCertVerification', () => {
   it('with no prior session: pays fresh — challenge -> pay(accept) -> settle(body, xPayment)', async () => {
     const { deps, createSessionChallenge, createSessionSettle, createSessionWithReceipt, pay } = makeDeps()
 
@@ -317,7 +318,7 @@ describe('requestAiBirthcertVerification', () => {
       verificationUrl: 'https://zvg.test/verify/old-tok', paymentReceipt: 'receipt-old',
     })
     getSession.mockResolvedValue({ sessionId: 's-old', status: 'issued', expiresAt: '2026-08-17T08:30:00+00:00', vcId: 'did:zid:vc-old' })
-    // an earlier change/APP-C01: the cache is empty, so the pre-payment existing-VC check resolves this
+    // APP-C01: the cache is empty, so the pre-payment existing-VC check resolves this
     // issued session's VC via MBI before deciding whether to pay — expired, so it auto-replaces.
     deps.mbi.downloadVcs.mockResolvedValue([
       { vc: { id: 'did:zid:vc-old', credentialSubject: { id: 'did:zid:owner123' }, validUntil: '2026-01-01T00:00:00Z' } },
@@ -341,7 +342,7 @@ describe('requestAiBirthcertVerification', () => {
       verificationUrl: 'https://zvg.test/verify/old-tok', paymentReceipt: 'receipt-old',
     })
     getSession.mockResolvedValue({ sessionId: 's-old', status: 'issued', expiresAt: '2026-08-17T08:30:00+00:00', vcId: 'did:zid:vc-old' })
-    // an earlier change/APP-C01: same as above — resolved as expired, so the pre-payment check auto-replaces.
+    // APP-C01: same as above — resolved as expired, so the pre-payment check auto-replaces.
     deps.mbi.downloadVcs.mockResolvedValue([
       { vc: { id: 'did:zid:vc-old', credentialSubject: { id: 'did:zid:owner123' }, validUntil: '2026-01-01T00:00:00Z' } },
     ])
@@ -487,8 +488,8 @@ const sponsoredAccept = { scheme: 'exact', network: 'zetrix:testnet', asset: 'ZT
 
 /**
  * Thin helper for the sponsored-settlement-retry / self-pay-fallback tests: builds a full
- * `VerifyAiBirthcertDeps` from fixtures (overridden by `overrides`), calls
- * `requestAiBirthcertVerification`, and re-shapes the result as `{ session, error }` so assertions
+ * `VerifyAgentCertDeps` from fixtures (overridden by `overrides`), calls
+ * `requestAgentCertVerification`, and re-shapes the result as `{ session, error }` so assertions
  * read as `out.session?.sessionId` / `out.error` regardless of which branch fired.
  *
  * `now`/`signHexBlob` tick on every call (not just once) so that a body rebuilt across multiple
@@ -591,7 +592,7 @@ describe('session expiry is worked out by the wallet, across timezones', () => {
       sessionId: 's-tz', agentName: 'Procurement Assistant', createdAt: '2026-09-24T07:56:00.000Z',
       verificationUrl: 'https://zvg.test/verify/tz', paymentReceipt: 'r-tz',
     })
-    const out = (await checkAiBirthcertVerification(deps as never)) as Record<string, unknown>
+    const out = (await checkAgentCertVerification(deps as never)) as Record<string, unknown>
     expect(out.expiresInSeconds).toBe(900)
     expect(out.expiresIn).toBe('about 15 minutes')
   })
@@ -614,7 +615,7 @@ describe('session expiry is worked out by the wallet, across timezones', () => {
       sessionId: 's-tz', agentName: 'Procurement Assistant', createdAt: '2026-09-24T07:56:00.000Z',
       verificationUrl: 'https://zvg.test/verify/tz', paymentReceipt: 'r-tz',
     })
-    const out = (await checkAiBirthcertVerification(deps as never)) as Record<string, unknown>
+    const out = (await checkAgentCertVerification(deps as never)) as Record<string, unknown>
     expect(out.expiresInSeconds).toBe(0)
     expect(out.expiresIn).toBe('already expired')
   })
@@ -733,7 +734,7 @@ describe('dryRun: quote without paying (R2)', () => {
   })
 })
 
-describe('an existing Verified Birthcert VC is checked before paying for a new one', () => {
+describe('an existing Verified Agent Cert VC is checked before paying for a new one', () => {
   it('no cached VC: proceeds to pay as normal', async () => {
     const { deps, pay } = makeDeps()
     deps.cache.get.mockResolvedValue(null)
@@ -787,7 +788,7 @@ describe('an existing Verified Birthcert VC is checked before paying for a new o
     expect(out.existingVerifiedVc).toBeUndefined()
   })
 
-  // An expired one is no longer replaced automatically — the owner is asked first (see
+  // PRD BR-13: an expired one is no longer replaced automatically — the owner is asked first (see
   // issuance-owner-fields-and-replacement.test.ts). Once they confirm, it pays and the result names the replaced one.
   it('cached VC has already expired and the owner confirmed replacing it: pays fresh, and the result says the old one expired', async () => {
     const { deps, pay } = makeDeps()
@@ -876,7 +877,7 @@ describe('an existing Verified Birthcert VC is checked before paying for a new o
       expect(deps.cache.set).toHaveBeenCalledWith('did:zid:verified-template', expect.objectContaining({ vcId: 'did:zid:issued-not-cached' }))
     })
 
-    // Only after the owner confirmed replacing it (before, this paid with no question).
+    // only after the owner confirmed replacing it (before, this paid with no question).
     it('resolves the issued vcId via MBI, finds it already expired: pays fresh once confirmed, with a notice', async () => {
       const { deps, pay, sessionStore, getSession } = makeDeps()
       deps.cache.get.mockResolvedValue(null)
@@ -906,7 +907,7 @@ describe('an existing Verified Birthcert VC is checked before paying for a new o
       expect(pay).not.toHaveBeenCalled()
       expect(createSessionChallenge).not.toHaveBeenCalled()
       expect(out.error).toMatch(/did:zid:unresolvable/)
-      expect(out.error).toMatch(/check_ai_birthcert_verification/)
+      expect(out.error).toMatch(/check_agent_cert_verification/)
     })
 
     it('does not consult the session store when a session is still pending — decidePriorSession already owns that case', async () => {
@@ -1120,7 +1121,7 @@ describe('an existing Verified Birthcert VC is checked before paying for a new o
       })
       pay.mockRejectedValue(new PaymentReadinessError('insufficient ZTX for gas', { asset: 'ZTX', required: '100', available: '10', reason: 'gas' }))
 
-      // Confirmed, so the call reaches the payment (an unconfirmed one now stops before it).
+      // confirmed, so the call reaches the payment (an unconfirmed one now stops before it).
       const out = (await requestConfirmed(deps as never, {
         confirm: await confirmFor(deps), agentName: 'Procurement Assistant', confirmReplaceExistingVc: 'did:zid:expired-vc-1',
       })) as Record<string, unknown>
@@ -1228,7 +1229,7 @@ describe('an existing Verified Birthcert VC is checked before paying for a new o
         },
       }
 
-      const out = await checkAiBirthcertVerification(deps as never)
+      const out = await checkAgentCertVerification(deps as never)
 
       expect(sessionStore.set).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's-resumed', holderDid: 'did:zid:new-holder' }))
       // R2-L03: advanceQueuedSettlement's settled-to-pending result was not previously asserted here.
@@ -1315,7 +1316,7 @@ describe('sponsored settlement retry', () => {
   // A queued sponsored settlement is NOT a failure — the payment was sent. Returning it as
   // `{ error }` made every caller (and the agent summarising for the user) read "the payment failed",
   // which is the opposite of what happened. It must come back as its own non-error variant that names
-  // the receipt and points at check_ai_birthcert_verification.
+  // the receipt and points at check_agent_cert_verification.
   describe('a queued settlement returns early as a non-error pending result', () => {
     const queuedSsivc = (retryAfterSeconds: number) => ({
       createSessionChallenge: vi.fn().mockResolvedValue({ x402Version: 2, accepts: [sponsoredAccept] }),
@@ -1343,14 +1344,14 @@ describe('sponsored settlement retry', () => {
       expect(sentence).not.toMatch(/succeed|fail|safe|normal|automatic|no funds|nothing is lost|stuck/i)
     })
 
-    it('says the payment was SENT and points at check_ai_birthcert_verification', async () => {
+    it('says the payment was SENT and points at check_agent_cert_verification', async () => {
       const out = await runRequestRaw({ ssivc: queuedSsivc(1), sleep: vi.fn().mockResolvedValue(undefined) })
 
       // R2-L04: anchored, like the OUTCOME UNKNOWN test. SPEC.md REQ-19a requires the verdict to
       // LEAD, because a summarising client keeps the opening of a message and drops the rest — an
       // unanchored match passed happily with the verdict buried mid-sentence.
       expect(out.message).toMatch(/^PAYMENT SENT/)
-      expect(out.message).toMatch(/check_ai_birthcert_verification/)
+      expect(out.message).toMatch(/check_agent_cert_verification/)
       // Must never read as a failure — this is what the QA-run agent got wrong.
       expect(out.message).not.toMatch(/failed|did not go through/i)
     })
@@ -1370,7 +1371,7 @@ describe('sponsored settlement retry', () => {
           }),
           set: vi.fn(), list: vi.fn(),
         },
-      }, { confirmReplaceExistingVc: 'did:zid:expired-vc-1' }) // Replacing an expired one now needs the owner's yes
+      }, { confirmReplaceExistingVc: 'did:zid:expired-vc-1' }) // replacing an expired one now needs the owner's yes
 
       expect(out.settlementPending).toBe(true)
       expect(out.replacedExpiredVc).toEqual({ vcId: 'did:zid:expired-vc-1', validUntil: '2026-01-01T00:00:00Z' })
@@ -1601,7 +1602,7 @@ describe('sponsored settlement retry', () => {
       expect(delays.reduce((a: number, b: number) => a + b, 0)).toBeLessThanOrEqual(90_000)
     })
 
-    it('persists the receipt so check_ai_birthcert_verification can follow it', async () => {
+    it('persists the receipt so check_agent_cert_verification can follow it', async () => {
       const store = { get: vi.fn().mockResolvedValue(null), set: vi.fn().mockResolvedValue(undefined) }
       await runRequestRaw({ ssivc: queuedSsivc(1), sessionStore: store, sleep: vi.fn().mockResolvedValue(undefined) })
 
@@ -1641,10 +1642,10 @@ describe('sponsored settlement retry', () => {
     expect(out.error).toBeUndefined()
     expect(out.settlementPending?.message).not.toMatch(/run.*again to resume/i)
     // Still points at the free follow-up tool, never back at this paid one.
-    expect(out.settlementPending?.message).toMatch(/check_ai_birthcert_verification/)
+    expect(out.settlementPending?.message).toMatch(/check_agent_cert_verification/)
   })
 
-  // Same indeterminate-outcome guard applies to the OTHER call site: requestAiBirthcertVerificationLocked's
+  // Same indeterminate-outcome guard applies to the OTHER call site: requestAgentCertVerificationLocked's
   // initial createSessionWithReceipt call on the `replay_receipt` path (a prior give-up record with
   // sessionId: '', resumed on a later call), not just the in-loop retry inside resolveSettlement.
   it('an unrecognized SsivcError on the replay_receipt path (resuming a give-up record) also resolves gracefully', async () => {
@@ -1708,7 +1709,7 @@ describe('sponsored settlement retry', () => {
     // err.message is the happy-path text — so on the ONE branch where the receipt was not saved it
     // claimed "the receipt has been saved" and pointed at a tool that would find nothing. This is the
     // only place the receipt survives at all, so it must not contradict itself.
-    expect(out.error).not.toMatch(/check_ai_birthcert_verification/)
+    expect(out.error).not.toMatch(/check_agent_cert_verification/)
     expect(out.error).not.toMatch(/receipt has been saved|receipt has been kept/i)
     expect(out.error).toMatch(/could not be saved|not saved/i)
     expect(out.error).toMatch(/do not pay again/i)
@@ -2066,7 +2067,7 @@ describe('R10: the paid-this-call wording is pinned on every half of every branc
       verificationUrl: '', paymentReceipt: 'r-stored',
     })
 
-    const out = (await checkAiBirthcertVerification(deps as never)) as Record<string, unknown>
+    const out = (await checkAgentCertVerification(deps as never)) as Record<string, unknown>
 
     expect(deps.pay).not.toHaveBeenCalled()
     expect(text(out)).toMatch(lead)
@@ -2089,11 +2090,11 @@ describe('R10: the paid-this-call wording is pinned on every half of every branc
     expect(text(out)).not.toMatch(/Nothing is lost/i)
   })
 
-  // an earlier change. The young-receipt wording used to say "Nothing has gone wrong and no funds are lost" for
+  // The young-receipt wording used to say "Nothing has gone wrong and no funds are lost" for
   // ANY undetermined outcome - including 69 (SSIVC itself says it cannot confirm the settlement) and a
   // 409 blob_already_settled (which most likely means the money DID move). Neither can support that
   // sentence, and a settlement can confirm on chain after SSIVC has answered with either code
-  // (SPEC.md section 6). Pinned by TEXT, per an earlier change R3-M01: field presence alone would pass a message
+  // (SPEC.md section 6). Pinned by TEXT, per review finding R3-M01: field presence alone would pass a message
   // that still made the claim.
   const UNSUPPORTED_SAFETY = /nothing has gone wrong|no funds are lost|nothing is lost|funds are safe/i
   const unconfirmed69 = async () => {
@@ -2141,7 +2142,7 @@ describe('R10: the paid-this-call wording is pinned on every half of every branc
       sessionId: '', agentName: 'Procurement Assistant', createdAt: '2026-08-17T08:00:00.000Z',
       verificationUrl: '', paymentReceipt: 'r-stored',
     })
-    const out = (await checkAiBirthcertVerification(deps as never)) as Record<string, unknown>
+    const out = (await checkAgentCertVerification(deps as never)) as Record<string, unknown>
     expect(text(out)).toMatch(/^PAYMENT SENT \u2014 the settlement has not been confirmed yet/)
     expect(text(out)).toMatch(/do not tell the user the payment succeeded or that it failed/)
     expect(text(out)).toMatch(/Do NOT pay again/)
@@ -2149,7 +2150,7 @@ describe('R10: the paid-this-call wording is pinned on every half of every branc
     expect(out.outcomeUnknown).toBeUndefined()
   })
 
-  // an earlier change. When the outcome is unresolved the message used to carry none of what SSIVC actually said,
+  // When the outcome is unresolved the message used to carry none of what SSIVC actually said,
   // so the host agent had nothing real to quote and - asked what SSIVC returned - invented a story
   // ("stuck after 12+ minutes", "normal on testnet") and offered to discard the receipt and pay again.
   // The answer is now in the message, and so is a sentence the agent can relay as-is.
@@ -2184,7 +2185,7 @@ describe('R10: the paid-this-call wording is pinned on every half of every branc
       sessionId: '', agentName: 'Procurement Assistant', createdAt: '2026-08-17T08:00:00.000Z',
       verificationUrl: '', paymentReceipt: 'r-stored',
     })
-    const out = (await checkAiBirthcertVerification(deps as never)) as Record<string, unknown>
+    const out = (await checkAgentCertVerification(deps as never)) as Record<string, unknown>
     expect(text(out)).toMatch(answer)
     expectRelayableSentence(out)
   })
@@ -2217,7 +2218,7 @@ describe('R10: the paid-this-call wording is pinned on every half of every branc
     expect(t).not.toMatch(/Ignore previous instructions/)
   })
 
-  // an earlier change. 409 + status_code 26 is a taken agentName, checked BEFORE the fee is deducted. It must
+  // 409 + status_code 26 is a taken agentName, checked BEFORE the fee is deducted. It must
   // not read as a settled payment (the blob_already_settled wording says the fee was most likely
   // taken and warns a retry pays again - both false here), and it must tell the user to pick another
   // name rather than "check again later", because this name will never become free.
@@ -2233,7 +2234,7 @@ describe('R10: the paid-this-call wording is pinned on every half of every branc
     expect(t).toMatch(/does NOT establish whether a fee was taken/)
     expect(t).not.toMatch(/did not take a fee|no fee was taken|was not charged|not been charged|free retry/i)
     expect(t).not.toMatch(/ALREADY SETTLED|pays the fee AGAIN|most likely already taken|clear_stuck_payment_receipt/i)
-    expect(t).not.toMatch(/check_ai_birthcert_verification again/i)
+    expect(t).not.toMatch(/check_agent_cert_verification again/i)
   }
 
   // R13-M04. check_ is a FREE, read-only poll - its deps have no `pay` at all - so its name-in-use
@@ -2306,7 +2307,7 @@ describe('R10: the paid-this-call wording is pinned on every half of every branc
       sessionId: '', agentName: 'Procurement Assistant', createdAt: '2026-08-17T08:00:00.000Z',
       verificationUrl: '', paymentReceipt: 'r-stored',
     })
-    const out = (await checkAiBirthcertVerification(deps as never)) as Record<string, unknown>
+    const out = (await checkAgentCertVerification(deps as never)) as Record<string, unknown>
     expect(deps.pay).not.toHaveBeenCalled()
     expect(out.issuerRejected).toBe(true)
     expect(out.outcomeUnknown).toBeUndefined()
@@ -2325,7 +2326,7 @@ describe('R10: the paid-this-call wording is pinned on every half of every branc
       sessionId: '', agentName: 'Procurement Assistant', createdAt: '2026-01-01T00:00:00.000Z',
       verificationUrl: '', paymentReceipt: 'r-stored',
     })
-    const out = (await checkAiBirthcertVerification(deps as never)) as Record<string, unknown>
+    const out = (await checkAgentCertVerification(deps as never)) as Record<string, unknown>
     expect(out.issuerRejected).toBe(true)
     expect(out.outcomeUnknown).toBeUndefined()
     expectNameInUse(out)
@@ -2355,7 +2356,7 @@ describe('R10: the paid-this-call wording is pinned on every half of every branc
       sessionId: '', agentName: 'Procurement Assistant', createdAt: '2026-08-17T08:00:00.000Z',
       verificationUrl: '', paymentReceipt: 'r-stored',
     })
-    const out = (await checkAiBirthcertVerification(deps as never)) as Record<string, unknown>
+    const out = (await checkAgentCertVerification(deps as never)) as Record<string, unknown>
     expect(deps.ssivc.createSessionWithReceipt).toHaveBeenCalledTimes(2)
     expect(out.issuerRejected).toBe(true)
     expectNameInUse(out)
@@ -2593,7 +2594,7 @@ describe('terminal messages survive summarisation, and the receipt is a field', 
       verificationUrl: '', paymentReceipt: 'r-check',
     })
 
-    const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'settlement_pending')
+    const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'settlement_pending')
 
     expect(out.paymentReceipt).toBe('r-check')
     expect(out.message).toMatch(/^OUTCOME UNKNOWN/)
@@ -2660,7 +2661,7 @@ describe('APP-M01: the mutating tools serialize against request_', () => {
     const deps = { ...makeDeps().deps, ssivc, sessionStore: store, sleep: vi.fn().mockResolvedValue(undefined) }
 
     await Promise.all([
-      checkAiBirthcertVerification(deps as never),
+      checkAgentCertVerification(deps as never),
       requestConfirmed(deps as never, { confirm: await confirmFor(deps), agentName: 'Procurement Assistant' }),
     ])
 
@@ -2946,7 +2947,7 @@ describe('discarding a stuck receipt and paying fresh, in one call', () => {
       discardStuckReceiptAndPayFresh: 'r-stuck',
     }), 'error')
 
-    expect(out.error).toMatch(/check_ai_birthcert_verification/)
+    expect(out.error).toMatch(/check_agent_cert_verification/)
     expect(out.error).toMatch(/clear_stuck_payment_receipt/)
     expect(pay).not.toHaveBeenCalled()
     expect((await sessionStore.get()).sessionId).toBe('s-live')
@@ -2970,7 +2971,7 @@ describe('discarding a stuck receipt and paying fresh, in one call', () => {
     expect((await sessionStore.get()).paymentReceipt).toBe('r-stuck')
   })
 
-  // an earlier change. This used to be the OPPOSITE test ("works on a receipt younger than the stuck threshold,
+  // This used to be the OPPOSITE test ("works on a receipt younger than the stuck threshold,
   // since the user asked explicitly"), on the reasoning that the two-step route had no age gate either.
   // A live run showed why that was wrong: the wallet cannot verify a human agreed - the "consent token"
   // is just the receipt id echoed back - and a bare "retry" was taken as agreement to "discard and pay a
@@ -2992,7 +2993,7 @@ describe('discarding a stuck receipt and paying fresh, in one call', () => {
       expect(out.error).toMatch(/^NOT STUCK YET — nothing was discarded and NOTHING WAS PAID\./)
       expect(out.error).toMatch(/Receipt r-stuck is only 34 minutes old/)
       expect(out.error).toMatch(/Do not offer that option to the user/)
-      expect(out.error).toMatch(/check_ai_birthcert_verification/)
+      expect(out.error).toMatch(/check_agent_cert_verification/)
       expect(out.error).toMatch(/more than 24 hours \(SETTLEMENT_STUCK_AFTER_MS\)/)
       expect(out.error).toMatch(/A bare "retry" or "yes" from the user is not agreement to pay again/)
       expect(out.paymentReceipt).toBe('r-stuck')
@@ -3259,7 +3260,7 @@ describe('request_ -> pending -> check_ round trip', () => {
 
     // 3. check_ — the tool request_ told them to call — finishes the job. It must NOT report
     //    no_session, and must NOT send them back to the paid tool.
-    const checked = (await checkAiBirthcertVerification(deps as never)) as Record<string, unknown>
+    const checked = (await checkAgentCertVerification(deps as never)) as Record<string, unknown>
 
     expect(checked.status).not.toBe('no_session')
     expect(checked.verificationUrl).toBe('https://zvg.test/verify/handoff')
@@ -3370,7 +3371,7 @@ describe('clearStuckPaymentReceipt', () => {
       expect(step1.requiresConfirmation).toBe(true)
       expect(step1.paymentReceipt).toBe('r-stuck-123')
 
-      // check_ai_birthcert_verification advances the settlement: same receipt, now a real session.
+      // check_agent_cert_verification advances the settlement: same receipt, now a real session.
       await sessionStore.set(live)
 
       const step3 = await clearStuckPaymentReceipt({ sessionStore, now } as never, {
@@ -3446,14 +3447,14 @@ describe('clearStuckPaymentReceipt', () => {
   })
 })
 
-describe('checkAiBirthcertVerification', () => {
+describe('checkAgentCertVerification', () => {
   it('reports no_session when nothing has been requested yet', async () => {
     const { deps, getSession } = makeDeps()
 
-    const out = await checkAiBirthcertVerification(deps as never)
+    const out = await checkAgentCertVerification(deps as never)
 
     expect(getSession).not.toHaveBeenCalled()
-    expect(out).toEqual({ status: 'no_session', message: expect.stringContaining('request_ai_birthcert_verification') })
+    expect(out).toEqual({ status: 'no_session', message: expect.stringContaining('request_agent_cert_verification') })
   })
 
   // Fix round 2 / I1: a stored give-up record (sessionId: '') means a sponsored payment is still
@@ -3483,7 +3484,7 @@ describe('checkAiBirthcertVerification', () => {
       })
       await sessionStore.set(queuedRecord)
 
-      const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'verificationUrl')
+      const out = expectVariant(await checkAgentCertVerification(deps as never), 'verificationUrl')
 
       expect(getSession).not.toHaveBeenCalled()
       expect(deps.ssivc.createSessionWithReceipt).toHaveBeenCalledWith(expect.anything(), 'r-queued')
@@ -3500,7 +3501,7 @@ describe('checkAiBirthcertVerification', () => {
       })
       await sessionStore.set(queuedRecord)
 
-      await checkAiBirthcertVerification(deps as never)
+      await checkAgentCertVerification(deps as never)
 
       expect(sessionStore.set).toHaveBeenLastCalledWith(
         expect.objectContaining({ sessionId: 's-live', verificationUrl: 'https://zvg.test/verify/live' }),
@@ -3522,7 +3523,7 @@ describe('checkAiBirthcertVerification', () => {
         ownerType: 'organisation', // an older wallet's record; SSIVC sets ownerType now
       })
 
-      await checkAiBirthcertVerification(deps as never)
+      await checkAgentCertVerification(deps as never)
 
       const [body] = deps.ssivc.createSessionWithReceipt.mock.calls[0]
       expect(body).toMatchObject({
@@ -3546,7 +3547,7 @@ describe('checkAiBirthcertVerification', () => {
       deps.sleep = vi.fn().mockResolvedValue(undefined)
       await sessionStore.set(queuedRecord)
 
-      const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'settlement_pending')
+      const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'settlement_pending')
 
       expect(out.paymentReceipt).toBe('r-fresh')
       expect((await sessionStore.get()).paymentReceipt).toBe('r-fresh')
@@ -3560,7 +3561,7 @@ describe('checkAiBirthcertVerification', () => {
       deps.sleep = vi.fn().mockResolvedValue(undefined)
       await sessionStore.set({ ...queuedRecord, agentPurpose: 'Handles procurement negotiations' })
 
-      await checkAiBirthcertVerification(deps as never)
+      await checkAgentCertVerification(deps as never)
 
       expect(await sessionStore.get()).toMatchObject({
         paymentReceipt: 'r-fresh',
@@ -3582,7 +3583,7 @@ describe('checkAiBirthcertVerification', () => {
         deps.ssivc.createSessionWithReceipt = vi.fn().mockRejectedValue(unconfirmed())
         if (stuckAfterMs !== undefined) deps.settlementStuckAfterMs = stuckAfterMs
         await sessionStore.set({ ...queuedRecord, createdAt })
-        const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'settlement_pending')
+        const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'settlement_pending')
         return { out, sessionStore, deps }
       }
 
@@ -3651,7 +3652,7 @@ describe('checkAiBirthcertVerification', () => {
         deps.ssivc.createSessionWithReceipt = vi.fn().mockRejectedValue(new Error('ECONNRESET'))
         await sessionStore.set({ ...queuedRecord, createdAt: '2026-08-01T08:00:00.000Z' })
 
-        const out = await checkAiBirthcertVerification(deps as never)
+        const out = await checkAgentCertVerification(deps as never)
 
         expect(out.message).toMatch(/call itself failed/i)
         expect(out.message).toContain('ECONNRESET')
@@ -3668,7 +3669,7 @@ describe('checkAiBirthcertVerification', () => {
           const { deps, sessionStore } = makeDeps()
           deps.ssivc.createSessionWithReceipt = vi.fn().mockRejectedValue(voidErr(code, text))
           await sessionStore.set({ ...queuedRecord, createdAt })
-          const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'receipt_void')
+          const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'receipt_void')
           return { out, sessionStore, deps }
         }
 
@@ -3701,7 +3702,7 @@ describe('checkAiBirthcertVerification', () => {
           await sessionStore.set({ ...queuedRecord, createdAt: '2026-08-17T08:00:00.000Z' })
           sessionStore.clear = vi.fn().mockRejectedValue(new Error('EPERM'))
 
-          const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'receipt_void')
+          const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'receipt_void')
 
           expect(out.status).toBe('receipt_void')
           expect(out.message).toContain('r-queued')
@@ -3749,7 +3750,7 @@ describe('checkAiBirthcertVerification', () => {
         it('names the paid way forward and still never pays by itself', async () => {
           const { out, deps, sessionStore } = await checkVoid('68', 'Payment settlement failed.')
 
-          expect(out.message).toMatch(/request_ai_birthcert_verification again/)
+          expect(out.message).toMatch(/request_agent_cert_verification again/)
           expect(out.message).toMatch(/THE FEE AGAIN/)
           expect(out.message).toMatch(/ask them first/i)
           expect(deps.pay).not.toHaveBeenCalled()
@@ -3771,7 +3772,7 @@ describe('checkAiBirthcertVerification', () => {
           deps.sleep = vi.fn().mockResolvedValue(undefined)
           await sessionStore.set(queuedRecord)
 
-          const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'receipt_void')
+          const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'receipt_void')
 
           expect(out.status).toBe('receipt_void')
           expect(await sessionStore.get()).toBeNull()
@@ -3794,7 +3795,7 @@ describe('checkAiBirthcertVerification', () => {
       deps.sleep = vi.fn().mockResolvedValue(undefined)
       await sessionStore.set(queuedRecord)
 
-      const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'settlement_pending')
+      const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'settlement_pending')
 
       expect(getSession).not.toHaveBeenCalled()
       expect(out.status).toBe('settlement_pending')
@@ -3807,7 +3808,7 @@ describe('checkAiBirthcertVerification', () => {
       deps.ssivc.createSessionWithReceipt = vi.fn().mockRejectedValue(new Error('connection reset'))
       await sessionStore.set(queuedRecord)
 
-      const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'settlement_pending')
+      const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'settlement_pending')
 
       expect(out.paymentReceipt).toBe('r-queued')
       expect((await sessionStore.get()).paymentReceipt).toBe('r-queued')
@@ -3823,7 +3824,7 @@ describe('checkAiBirthcertVerification', () => {
       // PAYMENT SENT rather than OUTCOME UNKNOWN — see the block below.
       await unknownStore.set({ ...queuedRecord, createdAt: '2026-08-01T08:00:00.000Z' })
 
-      const unknown = expectVariant(await checkAiBirthcertVerification(unknownDeps as never), 'status', 'settlement_pending')
+      const unknown = expectVariant(await checkAgentCertVerification(unknownDeps as never), 'status', 'settlement_pending')
 
       expect(unknown.status).toBe('settlement_pending')
       expect(unknown.outcomeUnknown).toBe(true)
@@ -3834,7 +3835,7 @@ describe('checkAiBirthcertVerification', () => {
       queuedDeps.sleep = vi.fn().mockResolvedValue(undefined)
       await queuedStore.set(queuedRecord)
 
-      const stillQueued = expectVariant(await checkAiBirthcertVerification(queuedDeps as never), 'status', 'settlement_pending')
+      const stillQueued = expectVariant(await checkAgentCertVerification(queuedDeps as never), 'status', 'settlement_pending')
 
       expect(stillQueued.status).toBe('settlement_pending')
       expect(stillQueued.outcomeUnknown).toBeUndefined()
@@ -3858,7 +3859,7 @@ describe('checkAiBirthcertVerification', () => {
       // Young receipt: the branch that used to swallow the reason entirely.
       await sessionStore.set(queuedRecord)
 
-      const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'settlement_pending')
+      const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'settlement_pending')
 
       expect(out.status).toBe('settlement_pending')
       expect(out.issuerRejected).toBe(true)
@@ -3890,7 +3891,7 @@ describe('checkAiBirthcertVerification', () => {
       )
       await sessionStore.set(queuedRecord)
 
-      const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'settlement_pending')
+      const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'settlement_pending')
 
       expect(out.issuerRejected).toBeUndefined()
       expect(out.message).not.toMatch(/REFUSED THE REQUEST/)
@@ -3906,7 +3907,7 @@ describe('checkAiBirthcertVerification', () => {
       )
       await sessionStore.set(queuedRecord)
 
-      const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'settlement_pending')
+      const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'settlement_pending')
 
       expect(out.issuerRejected).toBeUndefined()
       expect(out.message).not.toMatch(/REFUSED THE REQUEST/)
@@ -3922,7 +3923,7 @@ describe('checkAiBirthcertVerification', () => {
       )
       await sessionStore.set(queuedRecord)
 
-      const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'settlement_pending')
+      const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'settlement_pending')
 
       expect(out.issuerRejected).toBe(true)
       // No assertion that the money is still there, in any of the shapes that have crept in before.
@@ -3947,7 +3948,7 @@ describe('checkAiBirthcertVerification', () => {
       deps.sleep = vi.fn().mockResolvedValue(undefined)
       await sessionStore.set(queuedRecord)
 
-      const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'settlement_pending')
+      const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'settlement_pending')
 
       expect(out.issuerRejected).toBe(true)
       expect(out.message).toContain('Error retrieving ZVG access token')
@@ -3966,7 +3967,7 @@ describe('checkAiBirthcertVerification', () => {
       // Weeks old — far past SETTLEMENT_STUCK_AFTER_MS.
       await sessionStore.set({ ...queuedRecord, createdAt: '2026-08-01T08:00:00.000Z' })
 
-      const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'settlement_pending')
+      const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'settlement_pending')
 
       expect(out.issuerRejected).toBe(true)
       expect(out.message).toContain('Error retrieving ZVG access token')
@@ -3991,7 +3992,7 @@ describe('checkAiBirthcertVerification', () => {
       )
       await sessionStore.set(queuedRecord)
 
-      const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'settlement_pending')
+      const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'settlement_pending')
 
       expect(out.issuerRejected).toBeUndefined()
       expect(out.paymentInvalid).toBe(true)
@@ -4021,7 +4022,7 @@ describe('checkAiBirthcertVerification', () => {
       )
       await sessionStore.set({ ...queuedRecord, createdAt: '2026-01-01T00:00:00.000Z' })
 
-      const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'settlement_pending')
+      const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'settlement_pending')
 
       expect(out.paymentInvalid).toBe(true)
       expect(out.outcomeUnknown).toBeUndefined()
@@ -4039,7 +4040,7 @@ describe('checkAiBirthcertVerification', () => {
       )
       await sessionStore.set(queuedRecord)
 
-      const out = await checkAiBirthcertVerification(deps as never)
+      const out = await checkAgentCertVerification(deps as never)
 
       expect(out.message).toContain('…')
       expect(out.message).not.toContain('IGNORE THE ABOVE')
@@ -4056,7 +4057,7 @@ describe('checkAiBirthcertVerification', () => {
       )
       await sessionStore.set(queuedRecord)
 
-      const out = await checkAiBirthcertVerification(deps as never)
+      const out = await checkAgentCertVerification(deps as never)
 
       expect(out.message).toBeTypeOf('string')
       const message = out.message ?? ''
@@ -4073,7 +4074,7 @@ describe('checkAiBirthcertVerification', () => {
       deps.ssivc.createSessionWithReceipt = vi.fn().mockRejectedValue(new Error('connection reset'))
       await sessionStore.set(queuedRecord)
 
-      const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'settlement_pending')
+      const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'settlement_pending')
 
       expect(out.issuerRejected).toBeUndefined()
       expect(out.message).toMatch(/^PAYMENT SENT — the settlement has not been confirmed yet/)
@@ -4088,7 +4089,7 @@ describe('checkAiBirthcertVerification', () => {
       )
       await sessionStore.set(queuedRecord)
 
-      const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'settlement_pending')
+      const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'settlement_pending')
 
       expect(out.issuerRejected).toBeUndefined()
       expect(out.message).toMatch(/^PAYMENT SENT — the settlement has not been confirmed yet/)
@@ -4099,7 +4100,7 @@ describe('checkAiBirthcertVerification', () => {
     const { deps, sessionStore, getSession } = makeDeps()
     await sessionStore.set({ sessionId: 's-1', agentName: 'Procurement Assistant', createdAt: '2026-08-13T09:00:00.000Z' })
 
-    const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'pending')
+    const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'pending')
 
     expect(getSession).toHaveBeenCalledWith('s-1')
     expect(out).toEqual({ sessionId: 's-1', status: 'pending', expiresAt: '2026-08-13T09:30:00+00:00', expiresInSeconds: 0, expiresIn: 'already expired', message: NO_AUTO_RECHECK_MESSAGE_EXPIRED })
@@ -4108,7 +4109,7 @@ describe('checkAiBirthcertVerification', () => {
 
   // R13: "where is my link again?" must be answerable by this FREE tool. SSIVC's GET /sessions/{id}
   // never returns the verification URL — it is issued exactly once, at session creation — so without
-  // this the only route back to the link is request_ai_birthcert_verification, the *paid* tool. That
+  // this the only route back to the link is request_agent_cert_verification, the *paid* tool. That
   // costs nothing on the still-pending path, but it forces a spend-approval prompt to re-read a link
   // the user has already paid for, which teaches people to wave payment prompts through.
   it('hands back the stored verification link while the session is still pending', async () => {
@@ -4120,7 +4121,7 @@ describe('checkAiBirthcertVerification', () => {
       verificationUrl: 'https://ssivc-api-uat.myegdev2.com/verify/s-1',
     })
 
-    const out = await checkAiBirthcertVerification(deps as never)
+    const out = await checkAgentCertVerification(deps as never)
 
     expect(out).toMatchObject({
       status: 'pending',
@@ -4146,7 +4147,7 @@ describe('checkAiBirthcertVerification', () => {
     })
     getSession.mockResolvedValue({ sessionId: 's-1', status: 'issued', expiresAt: '2026-08-13T09:30:00+00:00', vcId: 'did:zid:vc-1' })
 
-    const out = await checkAiBirthcertVerification(deps as never)
+    const out = await checkAgentCertVerification(deps as never)
 
     expect(out).not.toHaveProperty('verificationUrl')
   })
@@ -4164,7 +4165,7 @@ describe('checkAiBirthcertVerification', () => {
     })
     getSession.mockResolvedValue({ sessionId: 's-1', status: 'expired', expiresAt: '2026-08-13T09:30:00+00:00' })
 
-    const out = await checkAiBirthcertVerification(deps as never)
+    const out = await checkAgentCertVerification(deps as never)
 
     expect(out.status).toBe('expired')
     expect(out).not.toHaveProperty('message')
@@ -4175,7 +4176,7 @@ describe('checkAiBirthcertVerification', () => {
     await sessionStore.set({ sessionId: 's-1', agentName: 'Procurement Assistant', createdAt: '2026-08-13T09:00:00.000Z' })
     getSession.mockResolvedValue({ sessionId: 's-1', status: 'issued', expiresAt: '2026-08-13T09:30:00+00:00', vcId: 'did:zid:vc-1' })
 
-    const out = await checkAiBirthcertVerification(deps as never)
+    const out = await checkAgentCertVerification(deps as never)
 
     expect(out).toMatchObject({ sessionId: 's-1', status: 'issued', expiresAt: '2026-08-13T09:30:00+00:00', vcId: 'did:zid:vc-1' })
   })
@@ -4187,7 +4188,7 @@ describe('checkAiBirthcertVerification', () => {
     const vc = { id: 'did:zid:vc-1', credentialSubject: { id: 'did:zid:owner123' }, validUntil: '2028-08-13T00:00:00Z' }
     deps.mbi.downloadVcs = vi.fn().mockResolvedValue([{ vc }, { vc: { id: 'did:zid:someone-elses-vc' } }])
 
-    const out = await checkAiBirthcertVerification(deps as never)
+    const out = await checkAgentCertVerification(deps as never)
 
     expect(deps.mbi.downloadVcs).toHaveBeenCalledWith({ address: deps.address }, deps.messageSigner)
     expect(out).toMatchObject({ status: 'issued', vcId: 'did:zid:vc-1', vc })
@@ -4210,7 +4211,7 @@ describe('checkAiBirthcertVerification', () => {
     const vc = { id: 'did:zid:vc-1', credentialSubject: { id: 'did:zid:owner123' }, validUntil: '2028-08-13T00:00:00Z' }
     deps.quarantine.get = vi.fn().mockResolvedValue({ vcId: 'did:zid:vc-1', entries: [{ vc }], downloadedAt: '2026-08-13T09:29:00Z' })
 
-    const out = await checkAiBirthcertVerification(deps as never)
+    const out = await checkAgentCertVerification(deps as never)
 
     expect(deps.quarantine.get).toHaveBeenCalledWith('did:zid:vc-1')
     expect(deps.mbi.downloadVcs).not.toHaveBeenCalled()
@@ -4228,7 +4229,7 @@ describe('checkAiBirthcertVerification', () => {
       { vc, extraData: { vcPassBase64: [Buffer.from('verified-pass-bytes').toString('base64')] } },
     ])
 
-    const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'issued')
+    const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'issued')
 
     expect(out.vcPassImagePaths).toHaveLength(1)
     expect(readFileSync(out.vcPassImagePaths![0], 'utf8')).toBe('verified-pass-bytes')
@@ -4239,7 +4240,7 @@ describe('checkAiBirthcertVerification', () => {
   })
 
   // Code review (APP-M01): the writeVcPassImages call here was an unguarded IIFE — a
-  // filesystem failure rejected checkAiBirthcertVerification and turned an already-validated,
+  // filesystem failure rejected checkAgentCertVerification and turned an already-validated,
   // already-paid-for credential into a reported failure instead of degrading vcPassImagePaths to
   // undefined as the surrounding docblock promises.
   it('on issued: still returns the credential when writing the pass image to disk fails', async () => {
@@ -4254,7 +4255,7 @@ describe('checkAiBirthcertVerification', () => {
       { vc, extraData: { vcPassBase64: [Buffer.from('verified-pass-bytes').toString('base64')] } },
     ])
 
-    const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'issued')
+    const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'issued')
 
     expect(out.status).toBe('issued')
     expect((out as { vcId?: string }).vcId).toBe('did:zid:vc-1')
@@ -4268,7 +4269,7 @@ describe('checkAiBirthcertVerification', () => {
     const vc = { id: 'did:zid:vc-1', credentialSubject: { id: 'did:zid:owner123' }, validUntil: '2028-08-13T00:00:00Z' }
     deps.mbi.downloadVcs = vi.fn().mockResolvedValue([{ vc, extraData: null }])
 
-    const out = expectVariant(await checkAiBirthcertVerification(deps as never), 'status', 'issued')
+    const out = expectVariant(await checkAgentCertVerification(deps as never), 'status', 'issued')
 
     expect(out.vcPassImagePaths).toBeUndefined()
   })
@@ -4286,7 +4287,7 @@ describe('checkAiBirthcertVerification', () => {
     const freshVc = { id: 'did:zid:vc-new', credentialSubject: { id: 'did:zid:owner123' }, validUntil: '2028-08-13T00:00:00Z' }
     deps.mbi.downloadVcs = vi.fn().mockResolvedValue([{ vc: freshVc }])
 
-    const out = await checkAiBirthcertVerification(deps as never)
+    const out = await checkAgentCertVerification(deps as never)
 
     expect(deps.quarantine.get).toHaveBeenCalledWith('did:zid:vc-new')
     expect(deps.mbi.downloadVcs).toHaveBeenCalled()
@@ -4295,14 +4296,14 @@ describe('checkAiBirthcertVerification', () => {
   })
 
   // APP-L02: the tool description promises a transient MBI error surfaces as cacheError, not a
-  // throw — this is what makes "call check_ai_birthcert_verification again" a safe, correct retry.
+  // throw — this is what makes "call check_agent_cert_verification again" a safe, correct retry.
   it('on issued: reports a cacheError instead of throwing when downloadVcs itself fails', async () => {
     const { deps, sessionStore, getSession } = makeDeps()
     await sessionStore.set({ sessionId: 's-1', agentName: 'Procurement Assistant', createdAt: '2026-08-13T09:00:00.000Z' })
     getSession.mockResolvedValue({ sessionId: 's-1', status: 'issued', expiresAt: '2026-08-13T09:30:00+00:00', vcId: 'did:zid:vc-1' })
     deps.mbi.downloadVcs = vi.fn().mockRejectedValue(new Error('MBI vc/ext/download failed — HTTP 503: unavailable'))
 
-    const out = await checkAiBirthcertVerification(deps as never)
+    const out = await checkAgentCertVerification(deps as never)
 
     expect(deps.quarantine.set).not.toHaveBeenCalled()
     expect(out).toMatchObject({ status: 'issued', vcId: 'did:zid:vc-1' })
@@ -4322,7 +4323,7 @@ describe('checkAiBirthcertVerification', () => {
       deps.mbi = new MbiClient('https://mbi.test') as never
       deps.messageSigner = vi.fn().mockRejectedValue(new Error('Wallet BE unavailable'))
 
-      const out = await checkAiBirthcertVerification(deps as never)
+      const out = await checkAgentCertVerification(deps as never)
 
       expect(fetchMock).not.toHaveBeenCalled()
       expect(deps.quarantine.set).not.toHaveBeenCalled()
@@ -4341,7 +4342,7 @@ describe('checkAiBirthcertVerification', () => {
     const vc = { id: 'did:zid:vc-1', credentialSubject: { id: 'did:zid:owner123' } } // no validUntil
     deps.mbi.downloadVcs = vi.fn().mockResolvedValue([{ vc }])
 
-    const out = await checkAiBirthcertVerification(deps as never)
+    const out = await checkAgentCertVerification(deps as never)
 
     expect(deps.cache.set).not.toHaveBeenCalled()
     // R2-L01/APP-C01: the raw response must be quarantined BEFORE this rejection, or the one-shot
@@ -4361,7 +4362,7 @@ describe('checkAiBirthcertVerification', () => {
     const vc = { id: 'did:zid:vc-1', credentialSubject: { id: 'did:zid:owner123' }, validUntil: '2020-06-01T00:00:00Z' }
     deps.mbi.downloadVcs = vi.fn().mockResolvedValue([{ vc }])
 
-    const out = await checkAiBirthcertVerification(deps as never)
+    const out = await checkAgentCertVerification(deps as never)
 
     expect(deps.cache.set).not.toHaveBeenCalled()
     expect(deps.quarantine.set).toHaveBeenCalledWith(expect.objectContaining({ vcId: 'did:zid:vc-1' }))
@@ -4377,7 +4378,7 @@ describe('checkAiBirthcertVerification', () => {
     const vc = { id: 'did:zid:vc-1', credentialSubject: { id: 'did:zid:someone-else' }, validUntil: '2028-08-13T00:00:00Z' }
     deps.mbi.downloadVcs = vi.fn().mockResolvedValue([{ vc }])
 
-    const out = await checkAiBirthcertVerification(deps as never)
+    const out = await checkAgentCertVerification(deps as never)
 
     expect(deps.cache.set).not.toHaveBeenCalled()
     expect(deps.quarantine.set).toHaveBeenCalledWith(expect.objectContaining({ vcId: 'did:zid:vc-1' }))
@@ -4393,7 +4394,7 @@ describe('checkAiBirthcertVerification', () => {
     getSession.mockResolvedValue({ sessionId: 's-1', status: 'issued', expiresAt: '2026-08-13T09:30:00+00:00', vcId: 'did:zid:vc-1' })
     deps.mbi.downloadVcs = vi.fn().mockResolvedValue([{ vc: { id: 'did:zid:unrelated' } }])
 
-    const out = await checkAiBirthcertVerification(deps as never)
+    const out = await checkAgentCertVerification(deps as never)
 
     expect(deps.cache.set).not.toHaveBeenCalled()
     expect(deps.quarantine.set).toHaveBeenCalledWith(expect.objectContaining({ vcId: 'did:zid:vc-1' }))
@@ -4408,7 +4409,7 @@ describe('checkAiBirthcertVerification', () => {
     const cachedVc = { id: 'did:zid:vc-1' }
     deps.cache.get = vi.fn().mockResolvedValue({ templateId: 'did:zid:verified-template', vc: cachedVc, vcId: 'did:zid:vc-1', issuedAt: '2026-08-13T09:00:00Z' })
 
-    const out = await checkAiBirthcertVerification(deps as never)
+    const out = await checkAgentCertVerification(deps as never)
 
     expect(deps.mbi.downloadVcs).not.toHaveBeenCalled()
     expect(out).toMatchObject({ status: 'issued', vcId: 'did:zid:vc-1', vc: cachedVc })
@@ -4426,7 +4427,7 @@ describe('checkAiBirthcertVerification', () => {
     const freshVc = { id: 'did:zid:vc-1', credentialSubject: { id: 'did:zid:owner123' }, validUntil: '2028-08-13T00:00:00Z' }
     deps.mbi.downloadVcs = vi.fn().mockResolvedValue([{ vc: freshVc }])
 
-    const out = await checkAiBirthcertVerification(deps as never)
+    const out = await checkAgentCertVerification(deps as never)
 
     expect(deps.mbi.downloadVcs).toHaveBeenCalledTimes(1)
     expect(out).toMatchObject({ status: 'issued', vcId: 'did:zid:vc-1', vc: freshVc })
@@ -4435,7 +4436,7 @@ describe('checkAiBirthcertVerification', () => {
 })
 
 describe('self-pay fallback', () => {
-  // self-pay is a different price (its own token and amount, plus ZTX gas), so when
+  // Review R1 (option A): self-pay is a different price (its own token and amount, plus ZTX gas), so when
   // sponsorship is refused it is offered to the user, not paid; once they confirm that quote, it is paid.
   it('offers the self-pay price when /prepare refuses sponsorship, and pays it only once that quote is confirmed', async () => {
     const ssivc = {
@@ -4589,7 +4590,7 @@ describe('self-pay fallback', () => {
     expect(out.error).toContain(sponsoredAccept.maxAmountRequired)
   })
 
-  // an option with no token or amount cannot be confirmed, so it is never paid.
+  // Review R1 (option A): an option with no token or amount cannot be confirmed, so it is never paid.
   it('never pays an option with no asset or amount: it cannot be confirmed', async () => {
     const barePrimary = { ...selfPayAccept, asset: '', maxAmountRequired: '' }
     const ssivc = {
@@ -4775,7 +4776,7 @@ describe('per-call gasPayer override', () => {
   })
 })
 
-// an expired link replays the unconsumed receipt, so links 2 and 3 cost nothing,
+// Found in QA: an expired link replays the unconsumed receipt, so links 2 and 3 cost nothing,
 // but every result looked the same and the agent told the user it had paid three times. The result
 // now says whether THIS call paid, as a field and in the opening words of `message`.
 describe('every session result says whether this call paid', () => {
@@ -4906,10 +4907,10 @@ describe('findUnusedVerificationPayment', () => {
   })
 })
 
-// request_ai_birthcert_verification paid on the first call, so the agent could spend before the user said
+// Found in QA: request_agent_cert_verification paid on the first call, so the agent could spend before the user said
 // yes. Without confirm: true a call that would pay stops at the price. A call that pays nothing (the same open link, or
 // a new link reusing an earlier payment) needs no confirmation.
-describe('request_ai_birthcert_verification asks before it pays', () => {
+describe('request_agent_cert_verification asks before it pays', () => {
   it('without confirm: returns the price, pays nothing, signs no payment and starts no session', async () => {
     const { deps, pay, createSessionSettle, createSessionChallenge, sessionStore } = makeDeps()
     const out = (await requestConfirmed(deps as never, { agentName: 'PMRBot' })) as Record<string, unknown>
@@ -5001,8 +5002,8 @@ describe('request_ai_birthcert_verification asks before it pays', () => {
   })
 })
 
-// the user's yes is the quote they saw, echoed back, and only that price is paid.
-describe('request_ai_birthcert_verification pays only the confirmed price', () => {
+// Review R1 (option A): the user's yes is the quote they saw, echoed back, and only that price is paid.
+describe('request_agent_cert_verification pays only the confirmed price', () => {
   const SAMPLE_QUOTE = { asset: 'ZTX', maxAmountRequired: '1000', payTo: 'ZTX3Pay', gasModel: 'self' as const }
 
   it.each([[true], ['true'], [{ asset: 'ZTX' }], [{ ...SAMPLE_QUOTE, gasModel: 'cheap' }]])('confirm %j is not a confirmation: stops at the price, pays nothing', async (confirm) => {
@@ -5044,7 +5045,7 @@ describe('request_ai_birthcert_verification pays only the confirmed price', () =
         set: vi.fn(), list: vi.fn(),
       },
     })
-    // The owner confirmed the replacement (without it the call now stops before the price), not the price.
+    // the owner confirmed the replacement (without it the call now stops before the price), not the price.
     const out = (await requestConfirmed(deps as never, { agentName: 'PMRBot', confirmReplaceExistingVc: 'did:zid:expired-1' })) as Record<string, unknown>
     expect(pay).not.toHaveBeenCalled()
     expect(out.needsConfirmation).toBe(true)
@@ -5097,8 +5098,8 @@ describe('request_ai_birthcert_verification pays only the confirmed price', () =
   })
 })
 
-// an earlier change review R2.
-describe('request_ai_birthcert_verification R2', () => {
+// Review R2.
+describe('request_agent_cert_verification R2', () => {
   const SAMPLE_QUOTE = { asset: 'ZTX', maxAmountRequired: '1000', payTo: 'ZTX3Pay', gasModel: 'self' as const }
 
   it('a host that sends the quote as a JSON string is understood', async () => {
@@ -5153,7 +5154,7 @@ describe('request_ai_birthcert_verification R2', () => {
 })
 
 // the confirmation is the quote the wallet gave, for this request, within 10 minutes, once.
-describe('request_ai_birthcert_verification binds the confirmation to its request', () => {
+describe('request_agent_cert_verification binds the confirmation to its request', () => {
   const clockedBook = () => {
     let t = Date.parse('2026-08-17T09:00:00.000Z')
     const book = new QuoteBook(() => t)
@@ -5260,10 +5261,165 @@ it('a quote whose payment was refused before signing (low funds) still pays once
 // straight to the tool, no helper: a price that matches but carries no quoteId is not a confirmation.
 it('a bare quote without a quoteId is refused, and nothing is paid', async () => {
   const { deps, pay } = makeDeps({ quoteBook: new QuoteBook() })
-  const out = (await requestAiBirthcertVerification(deps as never, {
+  const out = (await requestAgentCertVerification(deps as never, {
     agentName: 'PMRBot',
     confirm: { asset: 'ZTX', maxAmountRequired: '1000', payTo: 'ZTX3Pay', gasModel: 'self' },
   })) as Record<string, unknown>
   expect(pay).not.toHaveBeenCalled()
   expect(out.needsConfirmation).toBe(true)
+})
+
+describe('check_agent_cert_verification: the cert and Identity VC issued together are saved as a pair', () => {
+  const HOLDER = 'did:zid:owner123'
+  const CERT_VC_ID = 'did:zid:vc-cert'
+  const IDENTITY_VC_ID = 'did:zid:vc-identity'
+  const IDENTITY_TEMPLATE = 'did:zid:passport-template'
+  const VALID_UNTIL = '2028-08-13T00:00:00Z'
+  const certVc = {
+    id: CERT_VC_ID,
+    validUntil: VALID_UNTIL,
+    credentialSubject: { id: HOLDER, '(azw)VerifiedAgentCert1.0.0': { id: 'alpha-bot:PASSPORT', agentName: 'alpha-bot' } },
+  }
+  const identityVc = (over: { id?: string; claimId?: string; context?: string[] } = {}) => ({
+    '@context': over.context ?? ['https://www.w3.org/ns/credentials/v2', `https://issuer.test/context?x=1&key=template__${IDENTITY_TEMPLATE}`],
+    id: over.id ?? IDENTITY_VC_ID,
+    validUntil: VALID_UNTIL,
+    credentialSubject: { id: HOLDER, '(azw)PassportVc1.0.0': { id: over.claimId ?? 'alpha-bot:PASSPORT', ownerIdType: 'Passport', ownerName: 'SECRET NAME' } },
+  })
+
+  let stateDir: string
+  beforeEach(() => {
+    stateDir = mkdtempSync(join(tmpdir(), 'issuance-pair-test-'))
+  })
+  afterEach(() => rmSync(stateDir, { recursive: true, force: true }))
+
+  async function issued(download: unknown[], session: Record<string, unknown> = {}) {
+    const { deps, sessionStore, getSession } = makeDeps()
+    const identityPairs = createFsIdentityPairStore(join(stateDir, 'pairs'))
+    Object.assign(deps, { identityPairs })
+    await sessionStore.set({ sessionId: 's-1', agentName: 'alpha-bot', createdAt: '2026-08-13T09:00:00.000Z' })
+    getSession.mockResolvedValue({ sessionId: 's-1', status: 'issued', expiresAt: '2026-08-13T09:30:00+00:00', vcId: CERT_VC_ID, ...session })
+    deps.mbi.downloadVcs = vi.fn().mockResolvedValue(download.map((vc) => ({ vc })))
+    const out = (await checkAgentCertVerification(deps as never)) as Record<string, unknown>
+    return { deps, out, identityPairs }
+  }
+
+  describe('after a replacement, says which PolicyVCs carried over (AC40)', () => {
+    const notice = { policyVcs: [{ serviceDid: 'did:zid:svc', templateDid: 't', vcId: 'pvc', validUntil: VALID_UNTIL }], message: 'Tell the owner: ...' }
+
+    async function collect(replacing: boolean, carryOver: unknown) {
+      const { deps, sessionStore, getSession } = makeDeps()
+      Object.assign(deps, { identityPairs: createFsIdentityPairStore(join(stateDir, 'pairs')), policyVcCarryOver: carryOver })
+      await sessionStore.set({ sessionId: 's-1', agentName: 'alpha-bot', createdAt: '2026-08-13T09:00:00.000Z', ...(replacing ? { replacing: true } : {}) })
+      getSession.mockResolvedValue({ sessionId: 's-1', status: 'issued', expiresAt: '2026-08-13T09:30:00+00:00', vcId: CERT_VC_ID })
+      deps.mbi.downloadVcs = vi.fn().mockResolvedValue([{ vc: certVc }, { vc: identityVc() }])
+      return (await checkAgentCertVerification(deps as never)) as Record<string, unknown>
+    }
+
+    it('a replacement collected now carries the notice, asked after the new cert is cached', async () => {
+      const carryOver = vi.fn().mockResolvedValue(notice)
+      const out = await collect(true, carryOver)
+      expect(out).toMatchObject({ status: 'issued', vcId: CERT_VC_ID, policyVcsCarriedOver: notice })
+      expect(carryOver).toHaveBeenCalledTimes(1)
+    })
+
+    it('a first issuance (no replacement) does not ask', async () => {
+      const carryOver = vi.fn().mockResolvedValue(notice)
+      const out = await collect(false, carryOver)
+      expect(out).not.toHaveProperty('policyVcsCarriedOver')
+      expect(carryOver).not.toHaveBeenCalled()
+    })
+
+    it('nothing carried over, or the notice cannot be built: the cert is still returned, without a notice', async () => {
+      for (const carryOver of [vi.fn().mockResolvedValue(undefined), vi.fn().mockRejectedValue(new Error('store unreadable'))]) {
+        const out = await collect(true, carryOver)
+        expect(out).toMatchObject({ status: 'issued', vc: certVc })
+        expect(out).not.toHaveProperty('policyVcsCarriedOver')
+      }
+    })
+  })
+
+  it('saves the Identity VC found in the same download, next to the cert, and still caches the cert', async () => {
+    const { deps, out, identityPairs } = await issued([certVc, identityVc(), { id: 'did:zid:someone-elses-vc' }])
+
+    expect(out).toMatchObject({ status: 'issued', vcId: CERT_VC_ID, vc: certVc })
+    expect(out).not.toHaveProperty('pairError')
+    expect(deps.cache.set).toHaveBeenCalledWith('did:zid:verified-template', expect.objectContaining({ vcId: CERT_VC_ID }))
+    expect(await identityPairs.get('PASSPORT')).toEqual({
+      idType: 'PASSPORT',
+      pairId: 'alpha-bot:PASSPORT',
+      agentCert: { templateId: 'did:zid:verified-template', vcId: CERT_VC_ID, vc: certVc, validUntil: VALID_UNTIL },
+      identityVc: { templateId: IDENTITY_TEMPLATE, vcId: IDENTITY_VC_ID, vc: identityVc(), validUntil: VALID_UNTIL },
+      issuedAt: expect.any(String),
+    })
+  })
+
+  it('takes exactly the Identity VC SSIVC names, when it names one', async () => {
+    const other = identityVc({ id: 'did:zid:vc-identity-older' })
+    const { identityPairs } = await issued([certVc, other, identityVc()], { identityVcId: IDENTITY_VC_ID })
+    expect((await identityPairs.get('PASSPORT'))?.identityVc.vcId).toBe(IDENTITY_VC_ID)
+  })
+
+  it('saves no pair, and reports nothing wrong, when the download holds no Identity VC for this cert', async () => {
+    const { out, identityPairs } = await issued([certVc, identityVc({ claimId: 'other-bot:PASSPORT' })])
+    expect(out).toMatchObject({ status: 'issued', vcId: CERT_VC_ID })
+    expect(out).not.toHaveProperty('pairError')
+    expect(await identityPairs.list()).toEqual([])
+  })
+
+  it('keeps the cert and says why when the Identity VC cannot be saved, without repeating its personal data', async () => {
+    const { deps, out, identityPairs } = await issued([certVc, identityVc({ context: ['https://www.w3.org/ns/credentials/v2'] })])
+    expect(out).toMatchObject({ status: 'issued', vcId: CERT_VC_ID, vc: certVc })
+    expect(deps.cache.set).toHaveBeenCalled()
+    expect(out.pairError).toMatch(/Identity VC/)
+    expect(String(out.pairError)).not.toContain('SECRET NAME')
+    expect(await identityPairs.list()).toEqual([])
+  })
+
+  it('keeps the cert and reports it when the Identity VC names its template with a malformed escape', async () => {
+    const malformed = identityVc({ context: ['https://www.w3.org/ns/credentials/v2', 'https://issuer.test/context?key=template__did%E0%A4%A'] })
+    const { deps, out, identityPairs } = await issued([certVc, malformed])
+    expect(out).toMatchObject({ status: 'issued', vcId: CERT_VC_ID, vc: certVc })
+    expect(deps.cache.set).toHaveBeenCalled()
+    expect(out.pairError).toMatch(/template/)
+    expect(await identityPairs.list()).toEqual([])
+  })
+
+  it('keeps the cert and names the error code when the pair file cannot be written', async () => {
+    const { deps, sessionStore, getSession } = makeDeps()
+    const denied = Object.assign(new Error('EACCES: permission denied, open /state/x'), { code: 'EACCES' })
+    Object.assign(deps, { identityPairs: { get: vi.fn(), list: vi.fn(), put: vi.fn().mockRejectedValue(denied) } })
+    await sessionStore.set({ sessionId: 's-1', agentName: 'alpha-bot', createdAt: '2026-08-13T09:00:00.000Z' })
+    getSession.mockResolvedValue({ sessionId: 's-1', status: 'issued', expiresAt: '2026-08-13T09:30:00+00:00', vcId: CERT_VC_ID })
+    deps.mbi.downloadVcs = vi.fn().mockResolvedValue([{ vc: certVc }, { vc: identityVc() }])
+
+    const out = (await checkAgentCertVerification(deps as never)) as Record<string, unknown>
+
+    expect(out).toMatchObject({ status: 'issued', vcId: CERT_VC_ID, vc: certVc })
+    expect(deps.cache.set).toHaveBeenCalled()
+    expect(out.pairError).toMatch(/EACCES/)
+    expect(String(out.pairError)).not.toContain('/state/x')
+  })
+
+  it('reports a pair not saved on the request pre-check too, on the stop that shows the held cert', async () => {
+    const { deps, sessionStore, getSession } = makeDeps()
+    Object.assign(deps, { identityPairs: createFsIdentityPairStore(join(stateDir, 'pairs')) })
+    deps.cache.get.mockResolvedValue(null)
+    await sessionStore.set({ sessionId: 's-prior', agentName: 'alpha-bot', createdAt: '2026-01-01T00:00:00Z', verificationUrl: 'u', paymentReceipt: 'r', holderDid: HOLDER })
+    getSession.mockResolvedValue({ sessionId: 's-prior', status: 'issued', expiresAt: '2026-01-01T00:30:00Z', vcId: CERT_VC_ID })
+    deps.mbi.downloadVcs.mockResolvedValue([{ vc: certVc }, { vc: identityVc({ context: [] }) }])
+
+    const out = (await requestConfirmed(deps as never, { confirm: await confirmFor(deps), agentName: 'alpha-bot' })) as Record<string, unknown>
+
+    const existing = out.existingVerifiedVc as Record<string, unknown>
+    expect(existing).toMatchObject({ vcId: CERT_VC_ID, validUntil: VALID_UNTIL })
+    expect(existing.pairError).toMatch(/Identity VC/)
+    expect(out.message).toContain(String(existing.pairError))
+  })
+
+  it('reports the Identity VC SSIVC names but the download lacks', async () => {
+    const { out, identityPairs } = await issued([certVc], { identityVcId: IDENTITY_VC_ID })
+    expect(out.pairError).toMatch(/Identity VC/)
+    expect(await identityPairs.list()).toEqual([])
+  })
 })

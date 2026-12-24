@@ -22,11 +22,9 @@
  * resolution. A cap written as `{"JMYR":"…"}` therefore never matches — it falls through to
  * `"*"` and is refused, which looks like the cap working when it was never consulted.
  *
- * When unset, config.ts defaults it to the 1 JMYR credential fee keyed to that network's JMYR
- * contract, plus `"*":"0"` — so an unconfigured wallet can buy exactly one credential and refuses
- * every other asset and any larger amount. This now applies on mainnet too, by product decision:
- * the cap is PER CALL and not cumulative, so an unconfigured mainnet wallet can pay that fee
- * repeatedly. Set `MAX_PAYMENT_AMOUNT` explicitly to lock a wallet down.
+ * When unset, config.ts defaults it to `{"*":"0"}` on both networks: an unconfigured wallet pays
+ * nothing, and a 0-amount requirement (free issuance) still passes. The owner opts in to paid calls
+ * by setting `MAX_PAYMENT_AMOUNT`; every refusal says which entry to add (see `capRaiseHint`).
  * `assertWithinPaymentCap` still no-ops on `undefined` caps, which is now reachable
  * only by a caller that constructs config by hand rather than through loadConfig.
  */
@@ -78,9 +76,25 @@ export function formatCapRefusal(
 ): string {
   const asset = detail.asset || '(unknown asset)'
   const base = `payment blocked: this call needs ${renderRequired} of asset "${asset}", but the limit that applies is ${renderCap}`
-  return detail.matchedKey === detail.asset
-    ? `${base}, set for that asset.`
-    : `${base}. No limit is set for this asset, so the "*" fallback applies — set a limit keyed by "${asset}" to allow it.`
+  const why =
+    detail.matchedKey === detail.asset
+      ? `${base}, set for that asset.`
+      : `${base}. No limit is set for this asset, so the "*" fallback applies — set a limit keyed by "${asset}" to allow it.`
+  return `${why} Nothing was paid. ${capRaiseHint(detail.asset, detail.requiredRaw)}`
+}
+
+/**
+ * How the owner allows a refused payment: the exact MAX_PAYMENT_AMOUNT entry, in raw units, for this asset and amount.
+ * Since the default cap is `{"*":"0"}`, this is what an owner sees the first time anything asks for money. The
+ * pre-payment blockers use {@link capRaiseHintShort} instead: they show human amounts only and are length-bounded.
+ */
+export function capRaiseHint(asset: string, requiredRaw: string): string {
+  const key = asset || '*'
+  const example = JSON.stringify(key === '*' ? { '*': requiredRaw } : { [key]: requiredRaw, '*': '0' })
+  return (
+    `Only the wallet owner can allow it: raise MAX_PAYMENT_AMOUNT (the per-payment limit, in the ` +
+    `token's raw units; "Maximum payment per call" in the OpenClaw plugin), for example ${example}, and restart the wallet.`
+  )
 }
 
 function isNonNegativeIntegerString(v: string): boolean {
@@ -279,4 +293,9 @@ export function assertWithinPaymentCap(accept: PaymentRequirement, caps: Record<
     }
     throw new PaymentCapError(formatCapRefusal(detail), detail)
   }
+}
+
+/** {@link capRaiseHint} without the raw-unit example, for blockers that show human amounts and are length-bounded. */
+export function capRaiseHintShort(asset: string): string {
+  return `Only the wallet owner can allow it, by raising MAX_PAYMENT_AMOUNT for "${asset || '*'}".`
 }

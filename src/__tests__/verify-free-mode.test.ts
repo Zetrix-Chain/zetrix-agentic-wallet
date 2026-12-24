@@ -1,12 +1,12 @@
 import { describe, it, expect, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import {
-  checkAiBirthcertVerification,
+  checkAgentCertVerification,
   clearStuckPaymentReceipt,
   findUnusedVerificationPayment,
-  requestAiBirthcertVerification,
-} from '../orchestrator/verify-ai-birthcert'
-import { credentialPreflight, VERIFIED_AI_BIRTHCERT } from '../orchestrator/preflight'
+  requestAgentCertVerification,
+} from '../orchestrator/verify-agent-cert'
+import { credentialPreflight, VERIFIED_AGENT_CERT } from '../orchestrator/preflight'
 import { SsivcError } from '../clients/ssivc-client'
 import { canonicalizeJson } from '../canonical-json'
 
@@ -80,7 +80,7 @@ function makeDeps(opts: { quote?: unknown; quoteError?: unknown; noQuoteRoute?: 
   return { deps, quoteSession, startSession, createSessionChallenge, createSessionWithReceipt, getSession, signHexBlob, pay, sessionStore, stored }
 }
 
-const run = (deps: unknown, input: Record<string, unknown>) => requestAiBirthcertVerification(deps as never, input as never) as Promise<Record<string, any>>
+const run = (deps: unknown, input: Record<string, unknown>) => requestAgentCertVerification(deps as never, input as never) as Promise<Record<string, any>>
 
 describe('the dry run (credential_preflight) asks SSIVC\'s quote', () => {
   it('sends no agent name, no id and no optional fields, and signs exactly what it sends', async () => {
@@ -472,7 +472,7 @@ describe('a saved session that needed no payment has no receipt, and is never tr
     stored.value = freeRecord
     getSession.mockResolvedValue({ sessionId: 's-old', status: 'pending', expiresAt: '2026-10-22T09:30:00+00:00' })
 
-    const out = (await checkAiBirthcertVerification(deps as never)) as Record<string, unknown>
+    const out = (await checkAgentCertVerification(deps as never)) as Record<string, unknown>
 
     expect(out).toMatchObject({ sessionId: 's-old', status: 'pending', verificationUrl: 'https://zvg.test/verify/old' })
   })
@@ -481,7 +481,7 @@ describe('a saved session that needed no payment has no receipt, and is never tr
 describe('credential_preflight for the Verified kind, end to end through the quote', () => {
   function preflightDeps(opts: Parameters<typeof makeDeps>[0], balance: string) {
     const made = makeDeps(opts)
-    const quoteVerified = vi.fn((input: Record<string, unknown>) => requestAiBirthcertVerification(made.deps as never, input as never))
+    const quoteVerified = vi.fn((input: Record<string, unknown>) => requestAgentCertVerification(made.deps as never, input as never))
     return {
       made,
       deps: {
@@ -496,7 +496,7 @@ describe('credential_preflight for the Verified kind, end to end through the quo
   it('is ready with an empty wallet and a zero spending limit when SSIVC charges nothing, and creates nothing', async () => {
     const { deps, made } = preflightDeps({}, '0')
 
-    const out = await credentialPreflight(deps as never, { credential: VERIFIED_AI_BIRTHCERT })
+    const out = await credentialPreflight(deps as never, { credential: VERIFIED_AGENT_CERT })
 
     expect(out.ready).toBe(true)
     expect(out.blockers).toEqual([])
@@ -509,7 +509,7 @@ describe('credential_preflight for the Verified kind, end to end through the quo
   it('still blocks on balance and the limit when SSIVC charges', async () => {
     const { deps } = preflightDeps({ quote: { paymentRequired: true, accepts: [PAID_OPTION, PAID_FACILITATOR] } }, '0')
 
-    const out = await credentialPreflight(deps as never, { credential: VERIFIED_AI_BIRTHCERT })
+    const out = await credentialPreflight(deps as never, { credential: VERIFIED_AGENT_CERT })
 
     expect(out.ready).toBe(false)
     expect(out.blockers.join(' ')).toMatch(/Not enough JMYR/)
@@ -518,7 +518,7 @@ describe('credential_preflight for the Verified kind, end to end through the quo
   it('still blocks when SSIVC does not say whether it charges', async () => {
     const { deps } = preflightDeps({ quote: { paymentRequired: undefined, accepts: [PAID_OPTION, PAID_FACILITATOR] } }, '0')
 
-    const out = await credentialPreflight(deps as never, { credential: VERIFIED_AI_BIRTHCERT })
+    const out = await credentialPreflight(deps as never, { credential: VERIFIED_AGENT_CERT })
 
     expect(out.ready).toBe(false)
     expect(out.blockers.join(' ')).toMatch(/Not enough JMYR/)

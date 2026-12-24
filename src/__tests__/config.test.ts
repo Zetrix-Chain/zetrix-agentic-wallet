@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import {
   loadConfig,
   MAINNET_SSIVC_BASE_URL,
-  LEGACY_MAINNET_VERIFIED_AI_BIRTHCERT_TEMPLATE_ID,
   derivePolicyRegistryAddress,
   derivePolicyTemplateAddress,
   derivePolicyWriteUrl,
@@ -156,19 +155,6 @@ describe('AVG_BASE_URL', () => {
     expect(c.oid4vpBaseUrl).toBe('https://verifier.custom.com/api')
     expect(c.avgBaseUrl).toBeUndefined()
   })
-
-  // prove_identity takes the AVG from the proof request and checks it against the registry card. An AVG the operator set
-  // is a pin (only that AVG is accepted, the registry check still applies); the network default never is.
-  it('is a pin only when the operator set AVG_BASE_URL or OID4VP_BASE_URL, never the network default', () => {
-    expect('verifierPin' in loadConfig(base)).toBe(false)
-    expect(loadConfig({ ...base, AVG_BASE_URL: 'https://avg.example/api/' }).verifierPin).toBe('https://avg.example/api')
-    expect(loadConfig({ ...base, OID4VP_BASE_URL: 'https://verifier.custom.com/api/' }).verifierPin).toBe('https://verifier.custom.com/api')
-    const w = warn()
-    expect(loadConfig({ ...base, OID4VP_BASE_URL: 'https://old.example', AVG_BASE_URL: 'https://avg.example' }).verifierPin).toBe('https://avg.example')
-    // An AVG_BASE_URL that is ignored as unsafe pins nothing.
-    expect('verifierPin' in loadConfig({ ...base, AVG_BASE_URL: 'http://avg.example' })).toBe(false)
-    w.mockRestore()
-  })
 })
 
 describe('POLICY_WRITE_URL', () => {
@@ -237,17 +223,18 @@ describe('loadConfig', () => {
       // Derived like every other service URL; undefined on mainnet, where the policy module
       // is not enabled at all (see derivePolicyWriteUrl).
       policyWriteUrl: 'https://public-api-sandbox.zetrix.com/api',
-      // Testnet default: exactly the AI Birthcert fee, nothing else. See the network-scoped block below.
-      maxPaymentAmount: { ZTX3WeinXtt28YMyr4vUZ14ddTgEMGeuc1e6b: '1000000', '*': '0' },
-      credentialIssuanceCaps: { ZTX3WeinXtt28YMyr4vUZ14ddTgEMGeuc1e6b: '1000000', '*': '0' },
+      // Default: nothing above 0 is paid. See the default-cap block below.
+      maxPaymentAmount: { '*': '0' },
+      credentialIssuanceCaps: { '*': '0' },
       paymentCapsExplicit: false,
       stateDir: join(homedir(), '.agentic-wallet-mcp'),
       ssivcBaseUrl: 'https://ssivc-api-uat.myegdev2.com/api',
-      aiBirthcertVerifiedTemplateId: 'did:zid:6275ce616055a44632c86aeea9176232fb24f9a6c6d4fe0cf7c3f5de97ad2da4',
+      agentCertVerifiedTemplateId: 'did:zid:e5632efa730f2ab9e9939c4f45d5a9fa7f401c9e5782510bc6435e1224b9b526',
       gasPreference: 'sponsored',
       maxSettlementAttempts: 20,
       settlementWaitBudgetMs: 90_000,
       settlementStuckAfterMs: 86_400_000,
+      expiryReminders: true,
     })
   })
 
@@ -270,29 +257,26 @@ describe('loadConfig', () => {
   })
 
   it('defaults the mainnet Verified templateId to Verified Agent Cert 1.0.0 (not the legacy AI Birthcert), and honours an override', () => {
-    // The legacy id, read from the mainnet template registry (ZTX3GqJM1U6ifMPonwD4fGvrgoTKJua7b2cKX) on 2026-10-22, is still
-    // exported (held credentials under it stay accepted) but is no longer what mainnet derives to.
-    expect(LEGACY_MAINNET_VERIFIED_AI_BIRTHCERT_TEMPLATE_ID).toBe('did:zid:2d8f9476809fe20de103c43438f738a122ef53665e0b615b7414bdf1f1b19b52')
-    expect(loadConfig({ ...base, ZETRIX_NETWORK: 'zetrix:mainnet' } as NodeJS.ProcessEnv).aiBirthcertVerifiedTemplateId).toBe(
+    expect(loadConfig({ ...base, ZETRIX_NETWORK: 'zetrix:mainnet' } as NodeJS.ProcessEnv).agentCertVerifiedTemplateId).toBe(
       MAINNET_AGENT_CERT_VERIFIED_TEMPLATE_ID,
     )
     expect(MAINNET_AGENT_CERT_VERIFIED_TEMPLATE_ID).toBe('did:zid:9496ff2191057a607ff9a05612f46db64938d77784b391d882693bfe337a0857')
-    expect(loadConfig(base).aiBirthcertVerifiedTemplateId).toBe('did:zid:6275ce616055a44632c86aeea9176232fb24f9a6c6d4fe0cf7c3f5de97ad2da4')
+    expect(loadConfig(base).agentCertVerifiedTemplateId).toBe('did:zid:e5632efa730f2ab9e9939c4f45d5a9fa7f401c9e5782510bc6435e1224b9b526')
     expect(
-      loadConfig({ ...base, ZETRIX_NETWORK: 'zetrix:mainnet', AI_BIRTHCERT_VERIFIED_TEMPLATE_ID: 'did:zid:custom' } as NodeJS.ProcessEnv)
-        .aiBirthcertVerifiedTemplateId,
+      loadConfig({ ...base, ZETRIX_NETWORK: 'zetrix:mainnet', AGENT_CERT_VERIFIED_TEMPLATE_ID: 'did:zid:custom' } as NodeJS.ProcessEnv)
+        .agentCertVerifiedTemplateId,
     ).toBe('did:zid:custom')
   })
 
-  it('auto-derives the testnet Verified Agent Cert 1.1.0 templateId (confirmed on-chain), not the retired Verified AI Birthcert', () => {
-    expect(loadConfig(base).aiBirthcertVerifiedTemplateId).toBe(
-      'did:zid:6275ce616055a44632c86aeea9176232fb24f9a6c6d4fe0cf7c3f5de97ad2da4',
+  it('auto-derives the testnet Verified Agent Cert 1.1.0 templateId (confirmed on-chain), not the retired Verified Agent Cert', () => {
+    expect(loadConfig(base).agentCertVerifiedTemplateId).toBe(
+      'did:zid:e5632efa730f2ab9e9939c4f45d5a9fa7f401c9e5782510bc6435e1224b9b526',
     )
-    expect(loadConfig(base).aiBirthcertVerifiedTemplateId).not.toBe(
+    expect(loadConfig(base).agentCertVerifiedTemplateId).not.toBe(
       'did:zid:9641ee92552e9bcec672f300b071ff86d340ac78c83c225e95971cab8108fb80',
     )
     expect(
-      loadConfig({ ...base, AI_BIRTHCERT_VERIFIED_TEMPLATE_ID: 'did:zid:custom' } as NodeJS.ProcessEnv).aiBirthcertVerifiedTemplateId,
+      loadConfig({ ...base, AGENT_CERT_VERIFIED_TEMPLATE_ID: 'did:zid:custom' } as NodeJS.ProcessEnv).agentCertVerifiedTemplateId,
     ).toBe('did:zid:custom')
   })
 
@@ -352,17 +336,17 @@ describe('loadConfig', () => {
   })
 
   it('falls back to the default when SSIVC_BASE_URL or the template id is blank, on mainnet', () => {
-    const mainnet = { ...base, ZETRIX_NETWORK: 'zetrix:mainnet', SSIVC_BASE_URL: '   ', AI_BIRTHCERT_VERIFIED_TEMPLATE_ID: '   ' } as NodeJS.ProcessEnv
+    const mainnet = { ...base, ZETRIX_NETWORK: 'zetrix:mainnet', SSIVC_BASE_URL: '   ', AGENT_CERT_VERIFIED_TEMPLATE_ID: '   ' } as NodeJS.ProcessEnv
     const cfg = loadConfig(mainnet)
     expect(cfg.ssivcBaseUrl).toBe(MAINNET_SSIVC_BASE_URL)
-    expect(cfg.aiBirthcertVerifiedTemplateId).toBe(MAINNET_AGENT_CERT_VERIFIED_TEMPLATE_ID)
+    expect(cfg.agentCertVerifiedTemplateId).toBe(MAINNET_AGENT_CERT_VERIFIED_TEMPLATE_ID)
   })
 
   it('has everything the Verified flow needs on mainnet with no setting at all', () => {
     const cfg = loadConfig({ ...base, ZETRIX_NETWORK: 'zetrix:mainnet' } as NodeJS.ProcessEnv)
-    // index.ts wires verifyAiBirthcert exactly when ssivcBaseUrl is set, and create_verification_qr needs the link.
+    // index.ts wires verifyAgentCert exactly when ssivcBaseUrl is set, and create_verification_qr needs the link.
     expect(cfg.ssivcBaseUrl).toBeTruthy()
-    expect(cfg.aiBirthcertVerifiedTemplateId).toBeTruthy()
+    expect(cfg.agentCertVerifiedTemplateId).toBeTruthy()
     expect(cfg.myidVerifyLinkTemplate).toBeTruthy()
   })
 
@@ -406,30 +390,19 @@ describe('loadConfig', () => {
     expect(() => loadConfig(withoutHsmPassword as NodeJS.ProcessEnv)).toThrow(/generates a password when none exists/)
   })
 
-  // Out of the box the cap refused everything, so the very first credential attempt failed on a
-  // limit nobody had been told about. Credential ISSUANCE now allows exactly that fee on both
-  // networks — the requirement's own words are "so user can apply the first VC without any issue".
-  //
-  // The general cap is deliberately NOT widened with it. It governs pay_and_fetch, which auto-pays
-  // whatever an arbitrary URL demands, so a permissive mainnet default there would hand a
-  // prompt-injected agent real money — the confused-deputy case payment-guard.ts exists to close.
-  describe('the default spending cap is network-scoped', () => {
+  // Out of the box the wallet pays nothing above 0, on either network. Free issuance still works (a 0 amount
+  // passes a 0 cap); the owner opts in to paid calls by setting MAX_PAYMENT_AMOUNT.
+  describe('the default spending cap', () => {
     const JMYR_TESTNET = 'ZTX3WeinXtt28YMyr4vUZ14ddTgEMGeuc1e6b'
     const JMYR_MAINNET = 'ZTX3NCkXBqbyJWjZZxciQez945Lu6tGAcjNJr'
     const cfgFor = (net: string) => loadConfig({ ...base, ZETRIX_NETWORK: net } as NodeJS.ProcessEnv)
 
-    it('allows exactly the 1 JMYR credential fee on testnet, and nothing else', () => {
-      expect(cfgFor('zetrix:testnet').maxPaymentAmount).toEqual({ [JMYR_TESTNET]: '1000000', '*': '0' })
-    })
-
-    it('allows exactly the 1 JMYR credential fee for ISSUANCE on mainnet too', () => {
-      expect(cfgFor('zetrix:mainnet').credentialIssuanceCaps).toEqual({ [JMYR_MAINNET]: '1000000', '*': '0' })
-    })
-
-    // mainnet's GENERAL default is no longer refuse-all. It was, deliberately, so that
-    // pay_and_fetch could not auto-pay an arbitrary URL on a wallet nobody had configured; now it can, up to 1 JMYR per call.
-    it('gives mainnet the same GENERAL default as testnet: 1 JMYR per call, everything else refused', () => {
-      expect(cfgFor('zetrix:mainnet').maxPaymentAmount).toEqual({ [JMYR_MAINNET]: '1000000', '*': '0' })
+    // the default pays nothing on either network; the owner opts in by setting MAX_PAYMENT_AMOUNT.
+    it('defaults both caps to {"*":"0"} on testnet and mainnet', () => {
+      for (const net of ['zetrix:testnet', 'zetrix:mainnet']) {
+        expect(cfgFor(net).maxPaymentAmount).toEqual({ '*': '0' })
+        expect(cfgFor(net).credentialIssuanceCaps).toEqual({ '*': '0' })
+      }
     })
 
     it('records whether the caps were set by the user, because an explicit cap is never bypassed by a policy', () => {
@@ -438,12 +411,12 @@ describe('loadConfig', () => {
       expect(explicit.paymentCapsExplicit).toBe(true)
     })
 
-    // The two networks use different JMYR contracts, so a cap keyed to the wrong one would silently
-    // fall through to "*": "0" and refuse the very fee it was meant to permit.
-    it('keys the mainnet issuance default to the MAINNET JMYR address, never the testnet one', () => {
-      const keys = Object.keys(cfgFor('zetrix:mainnet').credentialIssuanceCaps)
-      expect(keys).not.toContain(JMYR_TESTNET)
-      expect(keys).toContain(JMYR_MAINNET)
+    it('gives no JMYR allowance by default, under either network\'s contract', () => {
+      for (const net of ['zetrix:testnet', 'zetrix:mainnet']) {
+        const keys = Object.keys(cfgFor(net).credentialIssuanceCaps)
+        expect(keys).not.toContain(JMYR_TESTNET)
+        expect(keys).not.toContain(JMYR_MAINNET)
+      }
     })
 
     it('lets an explicit MAX_PAYMENT_AMOUNT govern BOTH caps — a configured limit means it everywhere', () => {
@@ -546,6 +519,13 @@ describe('sponsored gas config', () => {
     ).toBe(3_600_000)
   })
 
+  it('reads EXPIRY_REMINDERS, on unless "off"', () => {
+    expect(loadConfig(base).expiryReminders).toBe(true)
+    expect(loadConfig({ ...base, EXPIRY_REMINDERS: 'on' } as NodeJS.ProcessEnv).expiryReminders).toBe(true)
+    expect(loadConfig({ ...base, EXPIRY_REMINDERS: 'OFF' } as NodeJS.ProcessEnv).expiryReminders).toBe(false)
+    expect(loadConfig({ ...base, EXPIRY_REMINDERS: 'false' } as NodeJS.ProcessEnv).expiryReminders).toBe(false)
+  })
+
   it('ignores a non-positive or unparseable stuck threshold', () => {
     expect(loadConfig({ ...base, SETTLEMENT_STUCK_AFTER_MS: '0' } as NodeJS.ProcessEnv).settlementStuckAfterMs).toBe(86_400_000)
     expect(loadConfig({ ...base, SETTLEMENT_STUCK_AFTER_MS: 'soon' } as NodeJS.ProcessEnv).settlementStuckAfterMs).toBe(86_400_000)
@@ -584,8 +564,8 @@ describe('sponsored gas config', () => {
     it('names both tools the budget can block', () => {
       const { stderr } = loadCapturingStderr({ ...base, SETTLEMENT_WAIT_BUDGET_MS: '900000' } as NodeJS.ProcessEnv)
 
-      expect(stderr).toContain('request_ai_birthcert_verification')
-      expect(stderr).toContain('check_ai_birthcert_verification')
+      expect(stderr).toContain('request_agent_cert_verification')
+      expect(stderr).toContain('check_agent_cert_verification')
       expect(stderr.endsWith('\n')).toBe(true)
     })
 

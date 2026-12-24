@@ -2,7 +2,7 @@
  * an earlier change — the four x402 paying paths report a Wallet BE policy refusal as what it is.
  *
  * Wallet BE gates every signature that spends the signer's assets, so the same two codes that
- * `transfer_token` handles can reach `pay_and_fetch`, `subscribe_and_issue`, the Verified AI Birthcert
+ * `transfer_token` handles can reach `pay_and_fetch`, `subscribe_and_issue`, the Verified Agent Cert
  * session fee and `write_policy`'s fee. The refusal arrives as the failure of `sign`, the last step before the
  * X-PAYMENT header exists, so on every path nothing was signed and nothing was paid — and the wording must say
  * exactly that, and what each path HAD done, while keeping a decision (1000033, retrying will not help) apart from
@@ -23,7 +23,7 @@ import {
 } from '../policy-refusal'
 import { createPayer } from '../orchestrator/pay'
 import { subscribeAndIssue } from '../orchestrator/subscribe'
-import { requestAiBirthcertVerification } from '../orchestrator/verify-ai-birthcert'
+import { requestAgentCertVerification } from '../orchestrator/verify-agent-cert'
 import type { QuoteBook } from '../price-confirmation'
 import { confirmedInput, subscribeBindingFor, verificationBindingFor } from './helpers/confirmed-quote'
 
@@ -31,7 +31,7 @@ import { confirmedInput, subscribeBindingFor, verificationBindingFor } from './h
 async function requestConfirmed(deps: unknown, input: unknown) {
   const i = input as Record<string, unknown>
   const book = (deps as { quoteBook?: QuoteBook }).quoteBook
-  return requestAiBirthcertVerification(deps as never, confirmedInput(i, verificationBindingFor(i), book) as never)
+  return requestAgentCertVerification(deps as never, confirmedInput(i, verificationBindingFor(i), book) as never)
 }
 
 /** Calls the tool with its echoed quote registered for this request, as the wallet's price stop would have. */
@@ -45,6 +45,7 @@ import { PolicyWriteClient, type HttpSend } from '../clients/policy-write-client
 import type { PolicyWriteReceipt, PolicyWriteReceiptStore } from '../clients/policy-write-receipt-store'
 import { writePolicy, type WritePolicyDeps } from '../orchestrator/write-policy'
 import { PaymentReadinessError } from '../payment-readiness'
+import { publicLookup } from './helpers/public-lookup'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -179,7 +180,7 @@ describe('pay_and_fetch (createPayer)', () => {
   const payerWith = (pay: (a: unknown) => Promise<string>) => {
     const fetchFn = vi.fn().mockResolvedValue(paymentRequired())
     const resolveAsset = vi.fn().mockResolvedValue({ symbol: 'JMYR', decimals: 6, decimalsReadable: true })
-    return { fetchFn, resolveAsset, payer: createPayer({ pay: pay as never, resolveAsset, fetchFn: fetchFn as never }) }
+    return { fetchFn, resolveAsset, payer: createPayer({ pay: pay as never, resolveAsset, fetchFn: fetchFn as never, lookup: publicLookup }) }
   }
 
   it('a denial is a RESULT: nothing paid, no retry request, flagged as a decision', async () => {
@@ -232,7 +233,7 @@ describe('pay_and_fetch (createPayer)', () => {
       .fn()
       .mockResolvedValueOnce(paymentRequired())
       .mockResolvedValueOnce({ status: 200, text: async () => 'data' })
-    const payer = createPayer({ pay: async () => 'HDR', resolveAsset: async () => ({ symbol: 'JMYR', decimals: 6, decimalsReadable: true }), fetchFn: fetchFn as never })
+    const payer = createPayer({ pay: async () => 'HDR', resolveAsset: async () => ({ symbol: 'JMYR', decimals: 6, decimalsReadable: true }), fetchFn: fetchFn as never, lookup: publicLookup })
     const out = await payer({ url: 'https://x.test/data' })
     expect(out).toEqual({ status: 200, body: 'data', paymentMade: true, amountPaid: '1000', amountPaidHuman: '0.001 JMYR', asset: 'JMYR' })
     expect(fetchFn.mock.calls[1][1].headers['x-payment']).toBe('HDR')
@@ -241,14 +242,14 @@ describe('pay_and_fetch (createPayer)', () => {
   it('a response that is not a 402 is passed through untouched', async () => {
     const fetchFn = vi.fn().mockResolvedValue({ status: 200, text: async () => 'free' })
     const pay = vi.fn()
-    const out = await createPayer({ pay, resolveAsset: async () => ({ symbol: '', decimals: 0, decimalsReadable: false }), fetchFn: fetchFn as never })({ url: 'https://x.test/free' })
+    const out = await createPayer({ pay, resolveAsset: async () => ({ symbol: '', decimals: 0, decimalsReadable: false }), fetchFn: fetchFn as never, lookup: publicLookup })({ url: 'https://x.test/free' })
     expect(out).toEqual({ status: 200, body: 'free', paymentMade: false, amountPaid: '', amountPaidHuman: '', asset: '' })
     expect(pay).not.toHaveBeenCalled()
   })
 
   it('a 402 with no accepts still throws', async () => {
     const fetchFn = vi.fn().mockResolvedValue({ status: 402, text: async () => '', json: async () => ({}) })
-    await expect(createPayer({ pay: vi.fn(), resolveAsset: async () => ({ symbol: '', decimals: 0, decimalsReadable: false }), fetchFn: fetchFn as never })({ url: 'https://x.test' })).rejects.toThrow(/no accepts/)
+    await expect(createPayer({ pay: vi.fn(), resolveAsset: async () => ({ symbol: '', decimals: 0, decimalsReadable: false }), fetchFn: fetchFn as never, lookup: publicLookup })({ url: 'https://x.test' })).rejects.toThrow(/no accepts/)
   })
 })
 
@@ -316,7 +317,7 @@ describe('subscribe_and_issue', () => {
   })
 })
 
-describe('Verified AI Birthcert session fee', () => {
+describe('Verified Agent Cert session fee', () => {
   const SELF = { scheme: 'exact', network: 'zetrix:testnet', asset: 'ZTX', payTo: 'ZTX3Pay', maxAmountRequired: '1000', extra: { gasModel: 'client' } }
   const SPONSORED = {
     scheme: 'exact',

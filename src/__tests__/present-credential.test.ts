@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { CachedVc, VcCacheStore } from '../clients/vc-cache'
-import { selectPresentableCredential, isVerifiedBirthcert } from '../orchestrator/present-credential'
+import { selectPresentableCredential, selectPresentableCredentials, isVerifiedAgentCert } from '../orchestrator/present-credential'
 import { ProveRefusal, type ProveRefusalCode } from '../orchestrator/prove-refusal'
 
 const VERIFIED = 'tpl-verified'
@@ -10,12 +10,12 @@ const NOW = new Date('2026-11-25T00:00:00Z')
 const verifiedVc = (validUntil = '2027-09-28T00:00:00Z') => ({
   id: 'did:zid:verified',
   validUntil,
-  credentialSubject: { id: 'did:zid:holder', verifiedAgentCert: { agentName: 'a', ownerVerified: 'true' } },
+  credentialSubject: { id: 'did:zid:holder', '(azw)VerifiedAgentCert': { agentName: 'a', ownerVerified: 'true' } },
 })
 const basicVc = () => ({
   id: 'did:zid:basic',
   validUntil: '2027-09-28T00:00:00Z',
-  credentialSubject: { id: 'did:zid:holder', basicAgentCert: { agentName: 'a' } },
+  credentialSubject: { id: 'did:zid:holder', '(azw)BasicAgentCert': { agentName: 'a' } },
 })
 
 const entry = (templateId: string, vc: unknown, validUntil?: string): CachedVc => ({
@@ -28,6 +28,7 @@ const entry = (templateId: string, vc: unknown, validUntil?: string): CachedVc =
 const cacheOf = (...entries: CachedVc[]): VcCacheStore => ({
   get: async (id) => entries.find((e) => e.templateId === id) ?? null,
   set: async () => {},
+  remove: async () => {},
   list: async () => entries,
 })
 
@@ -76,7 +77,7 @@ describe('selectPresentableCredential — from the cache', () => {
       await selectPresentableCredential({ cache: cacheOf(), verifiedTemplateId: VERIFIED, now: NOW })
       throw new Error('expected a refusal')
     } catch (err) {
-      expect((err as Error).message).toMatch(/Verified AI Birthcert/)
+      expect((err as Error).message).toMatch(/Verified Agent Cert/)
       expect((err as Error).message).toMatch(/subscribe_and_issue/)
       expect((err as Error).message).not.toMatch(/https?:\/\//)
     }
@@ -84,7 +85,7 @@ describe('selectPresentableCredential — from the cache', () => {
 })
 
 describe('selectPresentableCredential — an explicit vc', () => {
-  it('explicit vc without verifiedAiBirthcert.ownerVerified === "true" → CREDENTIAL_NOT_HELD', async () => {
+  it('explicit vc without ownerVerified === "true" → CREDENTIAL_NOT_HELD', async () => {
     expect(
       await refusalOf(selectPresentableCredential({ cache: cacheOf(), verifiedTemplateId: VERIFIED, explicitVc: basicVc(), now: NOW })),
     ).toBe('CREDENTIAL_NOT_HELD')
@@ -111,28 +112,180 @@ describe('selectPresentableCredential — an explicit vc', () => {
   })
 })
 
-describe('isVerifiedBirthcert', () => {
+describe('isVerifiedAgentCert', () => {
   it('is true only for ownerVerified === "true"', () => {
-    expect(isVerifiedBirthcert(verifiedVc())).toBe(true)
-    expect(isVerifiedBirthcert(basicVc())).toBe(false)
-    expect(isVerifiedBirthcert({ credentialSubject: { verifiedAiBirthcert: { ownerVerified: true } } })).toBe(false)
-    expect(isVerifiedBirthcert(null)).toBe(false)
+    expect(isVerifiedAgentCert(verifiedVc())).toBe(true)
+    expect(isVerifiedAgentCert(basicVc())).toBe(false)
+    expect(isVerifiedAgentCert({ credentialSubject: { 'verifiedAgentCert1.0.0': { ownerVerified: true } } })).toBe(false)
+    expect(isVerifiedAgentCert(null)).toBe(false)
   })
 
   it('accepts the Verified Agent Cert root (testnet)', () => {
-    expect(isVerifiedBirthcert({ credentialSubject: { verifiedAgentCert: { ownerVerified: 'true' } } })).toBe(true)
-    expect(isVerifiedBirthcert({ credentialSubject: { verifiedAgentCert: { ownerVerified: true } } })).toBe(false)
-    expect(isVerifiedBirthcert({ credentialSubject: { verifiedAgentCert: { ownerVerified: 'false' } } })).toBe(false)
+    expect(isVerifiedAgentCert({ credentialSubject: { '(azw)VerifiedAgentCert': { ownerVerified: 'true' } } })).toBe(true)
+    expect(isVerifiedAgentCert({ credentialSubject: { '(azw)VerifiedAgentCert': { ownerVerified: true } } })).toBe(false)
+    expect(isVerifiedAgentCert({ credentialSubject: { '(azw)VerifiedAgentCert': { ownerVerified: 'false' } } })).toBe(false)
   })
 
-  it('still accepts the Verified AI Birthcert root (mainnet)', () => {
-    expect(isVerifiedBirthcert({ credentialSubject: { verifiedAiBirthcert: { ownerVerified: 'true' } } })).toBe(true)
-    expect(isVerifiedBirthcert({ credentialSubject: { verifiedAiBirthcert: { ownerVerified: 'false' } } })).toBe(false)
+  it('accepts the Verified Agent Cert root (mainnet)', () => {
+    expect(isVerifiedAgentCert({ credentialSubject: { 'verifiedAgentCert1.0.0': { ownerVerified: 'true' } } })).toBe(true)
+    expect(isVerifiedAgentCert({ credentialSubject: { 'verifiedAgentCert1.0.0': { ownerVerified: 'false' } } })).toBe(false)
+  })
+
+  it('refuses the legacy Verified AI Birthcert root', () => {
+    expect(isVerifiedAgentCert({ credentialSubject: { verifiedAiBirthcert: { ownerVerified: 'true' } } })).toBe(false)
   })
 
   it('never accepts a Basic root, whatever it carries', () => {
-    expect(isVerifiedBirthcert({ credentialSubject: { basicAgentCert: { agentName: 'a', ownerVerified: 'true' } } })).toBe(false)
-    expect(isVerifiedBirthcert({ credentialSubject: { aiBirthcert: { agentUsername: 'a', ownerVerified: 'true' } } })).toBe(false)
-    expect(isVerifiedBirthcert({ credentialSubject: { verifiedAgentCert: null, verifiedAiBirthcert: 'true' } })).toBe(false)
+    expect(isVerifiedAgentCert({ credentialSubject: { '(azw)BasicAgentCert': { agentName: 'a', ownerVerified: 'true' } } })).toBe(false)
+    expect(isVerifiedAgentCert({ credentialSubject: { 'basicAgentCert1.0.0': { agentName: 'a', ownerVerified: 'true' } } })).toBe(false)
+    expect(isVerifiedAgentCert({ credentialSubject: { '(azw)VerifiedAgentCert': null, 'verifiedAgentCert1.0.0': 'true' } })).toBe(false)
+  })
+})
+
+describe('selectPresentableCredentials', () => {
+  const q = (...ids: string[]) => ({ credentials: ids.map((id) => ({ id })) })
+  const both = [VERIFIED, BASIC]
+
+  it('one verified entry → one credential with queryId', async () => {
+    const v = verifiedVc()
+    const out = await selectPresentableCredentials({
+      cache: cacheOf(entry(VERIFIED, v, '2027-09-28T00:00:00Z')),
+      verifiedTemplateId: VERIFIED,
+      presentableTemplateIds: both,
+      credentialQuery: q(VERIFIED),
+      now: NOW,
+    })
+    expect(out).toEqual([{ queryId: VERIFIED, entry: { id: VERIFIED }, vc: v }])
+  })
+
+  it('basic-or-verified sets, verified cached → verified only', async () => {
+    const v = verifiedVc()
+    const out = await selectPresentableCredentials({
+      cache: cacheOf(entry(VERIFIED, v, '2027-09-28T00:00:00Z')),
+      verifiedTemplateId: VERIFIED,
+      presentableTemplateIds: both,
+      credentialQuery: { ...q(BASIC, VERIFIED), credential_sets: [{ options: [[VERIFIED], [BASIC]] }] },
+      now: NOW,
+    })
+    expect(out.map((o) => o.queryId)).toEqual([VERIFIED])
+  })
+
+  it('two required entries, one not presentable → CREDENTIAL_NOT_HELD naming it, no partial result', async () => {
+    const p = selectPresentableCredentials({
+      cache: cacheOf(entry(VERIFIED, verifiedVc(), '2027-09-28T00:00:00Z')),
+      verifiedTemplateId: VERIFIED,
+      presentableTemplateIds: [VERIFIED],
+      credentialQuery: q(VERIFIED, 'tpl-other'),
+      now: NOW,
+    })
+    await expect(p).rejects.toMatchObject({ code: 'CREDENTIAL_NOT_HELD', message: expect.stringContaining('tpl-other') })
+  })
+
+  it('a required set with no options → CREDENTIAL_NOT_HELD, never an empty list', async () => {
+    const p = selectPresentableCredentials({
+      cache: cacheOf(),
+      verifiedTemplateId: VERIFIED,
+      presentableTemplateIds: both,
+      credentialQuery: { ...q(VERIFIED), credential_sets: [{ options: [] }] },
+      now: NOW,
+    })
+    expect(await refusalOf(p)).toBe('CREDENTIAL_NOT_HELD')
+  })
+
+  it('query without credentials → same result as selectPresentableCredential', async () => {
+    const v = verifiedVc()
+    const cache = cacheOf(entry(VERIFIED, v, '2027-09-28T00:00:00Z'))
+    const out = await selectPresentableCredentials({
+      cache,
+      verifiedTemplateId: VERIFIED,
+      presentableTemplateIds: both,
+      credentialQuery: undefined,
+      now: NOW,
+    })
+    const single = await selectPresentableCredential({ cache, verifiedTemplateId: VERIFIED, now: NOW })
+    expect(out).toEqual([{ vc: single.vc }])
+  })
+
+  it('explicit vc answers the verified entry', async () => {
+    const vc = verifiedVc()
+    const out = await selectPresentableCredentials({
+      cache: cacheOf(),
+      verifiedTemplateId: VERIFIED,
+      presentableTemplateIds: both,
+      credentialQuery: q(VERIFIED),
+      explicitVc: vc,
+      now: NOW,
+    })
+    expect(out).toEqual([{ queryId: VERIFIED, entry: { id: VERIFIED }, vc }])
+  })
+
+  it('explicit vc does not answer another entry', async () => {
+    const p = selectPresentableCredentials({
+      cache: cacheOf(),
+      verifiedTemplateId: VERIFIED,
+      presentableTemplateIds: both,
+      credentialQuery: q(BASIC),
+      explicitVc: verifiedVc(),
+      now: NOW,
+    })
+    expect(await refusalOf(p)).toBe('CREDENTIAL_NOT_HELD')
+  })
+
+  it('expired cached credential → CREDENTIAL_EXPIRED', async () => {
+    const p = selectPresentableCredentials({
+      cache: cacheOf(entry(VERIFIED, verifiedVc('2026-01-01T00:00:00Z'), '2026-01-01T00:00:00Z')),
+      verifiedTemplateId: VERIFIED,
+      presentableTemplateIds: both,
+      credentialQuery: q(VERIFIED),
+      now: NOW,
+    })
+    expect(await refusalOf(p)).toBe('CREDENTIAL_EXPIRED')
+  })
+
+  it('an expired non-Verified entry is named by its template id, not as the Verified Agent Cert', async () => {
+    const p = selectPresentableCredentials({
+      cache: cacheOf(entry(VERIFIED, verifiedVc(), '2027-09-28T00:00:00Z'), entry(BASIC, basicVc(), '2026-01-01T00:00:00Z')),
+      verifiedTemplateId: VERIFIED,
+      presentableTemplateIds: both,
+      credentialQuery: { credentials: [{ id: VERIFIED, format: 'ldp_vc' }, { id: BASIC, format: 'ldp_vc' }] },
+      now: NOW,
+    })
+    const err = (await p.catch((e: unknown) => e)) as ProveRefusal
+    expect(err.code).toBe('CREDENTIAL_EXPIRED')
+    expect(err.message).toContain(BASIC)
+    expect(err.message).not.toMatch(/Verified Agent Cert/)
+  })
+
+  it('two required entries both cached → two credentials, each with its own queryId and vc', async () => {
+    const v = verifiedVc()
+    const b = basicVc()
+    const out = await selectPresentableCredentials({
+      cache: cacheOf(entry(VERIFIED, v, '2027-09-28T00:00:00Z'), entry(BASIC, b, '2027-09-28T00:00:00Z')),
+      verifiedTemplateId: VERIFIED,
+      presentableTemplateIds: both,
+      credentialQuery: q(VERIFIED, BASIC),
+      now: NOW,
+    })
+    expect(out).toEqual([
+      { queryId: VERIFIED, entry: { id: VERIFIED }, vc: v },
+      { queryId: BASIC, entry: { id: BASIC }, vc: b },
+    ])
+  })
+
+  it('explicit vc routes to the verified entry while the other entry comes from the cache', async () => {
+    const v = verifiedVc()
+    const b = basicVc()
+    const out = await selectPresentableCredentials({
+      cache: cacheOf(entry(BASIC, b, '2027-09-28T00:00:00Z')),
+      verifiedTemplateId: VERIFIED,
+      presentableTemplateIds: both,
+      credentialQuery: q(VERIFIED, BASIC),
+      explicitVc: v,
+      now: NOW,
+    })
+    expect(out.map((o) => [o.queryId, o.vc])).toEqual([
+      [VERIFIED, v],
+      [BASIC, b],
+    ])
   })
 })

@@ -7,8 +7,7 @@
  * the owner as a person. Anything beyond it has to be asked for by name, or with revealAll.
  *
  * The sets are in the template table (agent-cert-templates.ts). The set follows the credential's own claim root, not the
- * network: an Agent Cert gets the Agent Cert claims under whichever root its template gave it, and a credential issued under a
- * legacy AI Birthcert template gets the legacy claims.
+ * network: an Agent Cert gets the Agent Cert claims under whichever root its template gave it.
  */
 import { AGENT_CERT_TEMPLATES, claimsUnder, defaultRevealPaths, type AgentCertKind } from './agent-cert-templates.js'
 

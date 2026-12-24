@@ -1,65 +1,92 @@
 import { describe, it, expect } from 'vitest'
 import { loadConfig } from '../config'
-import { assertWithinPaymentCap } from '../payment-guard'
+import { assertWithinPaymentCap, PaymentCapError } from '../payment-guard'
 
 const JMYR = 'ZTX3WeinXtt28YMyr4vUZ14ddTgEMGeuc1e6b'
 const JMYR_MAINNET = 'ZTX3NCkXBqbyJWjZZxciQez945Lu6tGAcjNJr'
 const base = { HSM_PASSWORD: 'x', WALLET_BE_URL: 'https://be.test', ZETRIX_NODE_HOST: 'n.test' }
 const fee = { asset: JMYR, maxAmountRequired: '1000000' } // the live 1 JMYR quote
+const NETWORKS = ['zetrix:testnet', 'zetrix:mainnet'] as const
+const jmyrOn = (net: string) => (net === 'zetrix:mainnet' ? JMYR_MAINNET : JMYR)
 
+// an unconfigured wallet pays nothing. The owner opts in to paid calls by raising MAX_PAYMENT_AMOUNT.
 describe('the out-of-the-box spending cap, end to end', () => {
-  it('an unconfigured TESTNET wallet can now pay the credential fee', () => {
-    const cfg = loadConfig({ ...base, ZETRIX_NETWORK: 'zetrix:testnet' } as never)
-    expect(() => assertWithinPaymentCap(fee, cfg.maxPaymentAmount)).not.toThrow()
-  })
-
-  it('...but still refuses anything else', () => {
-    const cfg = loadConfig({ ...base, ZETRIX_NETWORK: 'zetrix:testnet' } as never)
-    expect(() => assertWithinPaymentCap({ asset: 'ZTX', maxAmountRequired: '1' }, cfg.maxPaymentAmount)).toThrow()
-    expect(() => assertWithinPaymentCap({ asset: JMYR, maxAmountRequired: '1000001' }, cfg.maxPaymentAmount)).toThrow()
-  })
-
-  // Product decision: a first credential should work on mainnet too. The fee must be keyed to the
-  // MAINNET JMYR contract — the testnet one would not match.
-  it('an unconfigured MAINNET wallet can now pay the same fee FOR A CREDENTIAL', () => {
-    const cfg = loadConfig({ ...base, ZETRIX_NETWORK: 'zetrix:mainnet' } as never)
-    const mainnetFee = { asset: JMYR_MAINNET, maxAmountRequired: '1000000' }
-    expect(() => assertWithinPaymentCap(mainnetFee, cfg.credentialIssuanceCaps)).not.toThrow()
-  })
-
-  // an earlier change note: the allowance WAS scoped to issuance on purpose, because pay_and_fetch auto-pays arbitrary URLs and a
-  // misled agent could drain a wallet nobody configured. It was decided to give the general cap the same default; the
-  // exposure is now up to 1 JMYR per call, with no running total, until the user sets MAX_PAYMENT_AMOUNT.
-  it('and the same 1 JMYR is allowed by the GENERAL cap too, and nothing above it or in any other asset', () => {
-    const cfg = loadConfig({ ...base, ZETRIX_NETWORK: 'zetrix:mainnet' } as never)
-    const mainnetFee = { asset: JMYR_MAINNET, maxAmountRequired: '1000000' }
-    expect(() => assertWithinPaymentCap(mainnetFee, cfg.maxPaymentAmount)).not.toThrow()
-    expect(() => assertWithinPaymentCap({ asset: JMYR_MAINNET, maxAmountRequired: '1000001' }, cfg.maxPaymentAmount)).toThrow()
-    expect(() => assertWithinPaymentCap({ asset: 'ZTX', maxAmountRequired: '1' }, cfg.maxPaymentAmount)).toThrow()
-  })
-
-  it('...and an unconfigured MAINNET wallet still refuses anything above the fee, and every other asset', () => {
-    const cfg = loadConfig({ ...base, ZETRIX_NETWORK: 'zetrix:mainnet' } as never)
-    expect(() => assertWithinPaymentCap({ asset: JMYR_MAINNET, maxAmountRequired: '1000001' }, cfg.credentialIssuanceCaps)).toThrow()
-    expect(() => assertWithinPaymentCap({ asset: 'ZTX', maxAmountRequired: '1' }, cfg.credentialIssuanceCaps)).toThrow()
-    // The testnet contract is a different asset on mainnet and must not inherit the allowance.
-    expect(() => assertWithinPaymentCap(fee, cfg.credentialIssuanceCaps)).toThrow()
-  })
-
-  it('the ticker the user reached for in the transcript now actually works', () => {
-    const cfg = loadConfig({
-      ...base,
-      ZETRIX_NETWORK: 'zetrix:testnet',
-      MAX_PAYMENT_AMOUNT: '{"JMYR":"5000000","*":"0"}',
-    } as never)
-    expect(() => assertWithinPaymentCap(fee, cfg.maxPaymentAmount)).not.toThrow()
-  })
-
-  it('an explicit config still overrides the default on both networks', () => {
-    for (const net of ['zetrix:testnet', 'zetrix:mainnet']) {
-      const cfg = loadConfig({ ...base, ZETRIX_NETWORK: net, MAX_PAYMENT_AMOUNT: '{"*":"0"}' } as never)
+  it('is {"*":"0"} for both the general and the credential cap, on both networks, and is not explicit', () => {
+    for (const net of NETWORKS) {
+      const cfg = loadConfig({ ...base, ZETRIX_NETWORK: net } as never)
       expect(cfg.maxPaymentAmount).toEqual({ '*': '0' })
-      expect(() => assertWithinPaymentCap(fee, cfg.maxPaymentAmount)).toThrow()
+      expect(cfg.credentialIssuanceCaps).toEqual({ '*': '0' })
+      expect(cfg.paymentCapsExplicit).toBe(false)
     }
+  })
+
+  it('a blank MAX_PAYMENT_AMOUNT is the same as a missing one', () => {
+    for (const blank of ['', '   ']) {
+      const cfg = loadConfig({ ...base, MAX_PAYMENT_AMOUNT: blank } as never)
+      expect(cfg.maxPaymentAmount).toEqual({ '*': '0' })
+      expect(cfg.paymentCapsExplicit).toBe(false)
+    }
+  })
+
+  it('a 0-amount payment requirement passes the 0 cap, in any asset, on both caps', () => {
+    for (const net of NETWORKS) {
+      const cfg = loadConfig({ ...base, ZETRIX_NETWORK: net } as never)
+      for (const asset of [jmyrOn(net), 'ZTX', 'ZTXsomeOtherToken']) {
+        expect(() => assertWithinPaymentCap({ asset, maxAmountRequired: '0' }, cfg.maxPaymentAmount)).not.toThrow()
+        expect(() => assertWithinPaymentCap({ asset, maxAmountRequired: '0' }, cfg.credentialIssuanceCaps)).not.toThrow()
+      }
+      // An absent amount is read as 0 by the guard.
+      expect(() => assertWithinPaymentCap({ asset: jmyrOn(net) }, cfg.credentialIssuanceCaps)).not.toThrow()
+    }
+  })
+
+  it('refuses any amount above 0, the 1 JMYR credential fee included, on both caps and both networks', () => {
+    for (const net of NETWORKS) {
+      const cfg = loadConfig({ ...base, ZETRIX_NETWORK: net } as never)
+      for (const caps of [cfg.maxPaymentAmount, cfg.credentialIssuanceCaps]) {
+        expect(() => assertWithinPaymentCap({ asset: jmyrOn(net), maxAmountRequired: '1' }, caps)).toThrow(PaymentCapError)
+        expect(() => assertWithinPaymentCap({ asset: jmyrOn(net), maxAmountRequired: '1000000' }, caps)).toThrow(PaymentCapError)
+        expect(() => assertWithinPaymentCap({ asset: 'ZTX', maxAmountRequired: '1' }, caps)).toThrow(PaymentCapError)
+      }
+    }
+  })
+
+  it('the refusal tells the owner how to raise the limit, keyed by the asset and amount asked for', () => {
+    const cfg = loadConfig({ ...base } as never)
+    let message = ''
+    try {
+      assertWithinPaymentCap(fee, cfg.credentialIssuanceCaps)
+    } catch (err) {
+      message = (err as Error).message
+    }
+    expect(message).toMatch(/^payment blocked: this call needs 1000000 of asset/)
+    expect(message).toContain('MAX_PAYMENT_AMOUNT')
+    expect(message).toContain(`{"${JMYR}":"1000000","*":"0"}`)
+  })
+
+  it('an owner who already configured a cap keeps it exactly, on both caps', () => {
+    for (const net of NETWORKS) {
+      const cfg = loadConfig({ ...base, ZETRIX_NETWORK: net, MAX_PAYMENT_AMOUNT: '{"*":"1000000000"}' } as never)
+      expect(cfg.maxPaymentAmount).toEqual({ '*': '1000000000' })
+      expect(cfg.credentialIssuanceCaps).toEqual({ '*': '1000000000' })
+      expect(cfg.paymentCapsExplicit).toBe(true)
+      expect(() => assertWithinPaymentCap({ asset: jmyrOn(net), maxAmountRequired: '1000000' }, cfg.credentialIssuanceCaps)).not.toThrow()
+    }
+  })
+
+  it('the ticker form still works, and resolves to the network contract', () => {
+    for (const net of NETWORKS) {
+      const cfg = loadConfig({ ...base, ZETRIX_NETWORK: net, MAX_PAYMENT_AMOUNT: '{"JMYR":"1000000","*":"0"}' } as never)
+      expect(cfg.maxPaymentAmount).toEqual({ [jmyrOn(net)]: '1000000', '*': '0' })
+      expect(() => assertWithinPaymentCap({ asset: jmyrOn(net), maxAmountRequired: '1000000' }, cfg.maxPaymentAmount)).not.toThrow()
+      expect(() => assertWithinPaymentCap({ asset: jmyrOn(net), maxAmountRequired: '1000001' }, cfg.maxPaymentAmount)).toThrow()
+    }
+  })
+
+  // Same value as the default, but set by the owner: an explicit cap is never stood aside by a spending policy.
+  it('an explicit {"*":"0"} is still the owner\'s own limit', () => {
+    const cfg = loadConfig({ ...base, MAX_PAYMENT_AMOUNT: '{"*":"0"}' } as never)
+    expect(cfg.maxPaymentAmount).toEqual({ '*': '0' })
+    expect(cfg.paymentCapsExplicit).toBe(true)
   })
 })

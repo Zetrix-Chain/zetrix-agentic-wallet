@@ -19,7 +19,7 @@
  */
 import { boundText } from './policy-vocabulary-client.js'
 import { BodyTooLargeError, readBoundedText } from './bounded-body.js'
-import { avgUrlProblem } from '../avg-host.js'
+import { parseCardPolicy, type CardPolicyRead } from '../card-policy.js'
 
 export const REGISTRY_TIMEOUT_MS = 5_000
 
@@ -40,7 +40,8 @@ const MAX_SHORT_CHARS = 200
 const MAX_LIST_ITEMS = 50
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
-const REQUIRED_CREDENTIALS = new Set(['basic', 'verified', 'either'])
+const AGENT_CERT_LEVELS = new Set(['basic', 'verified', 'either'])
+const REGISTRY_TIERS = ['tier0', 'tier1', 'tier2', 'tier3', 'tier4'] as const
 const ENDPOINT_SERVICE_NAMES = new Set(['A2A', 'MCP', 'web'])
 
 /** The slice of `fetch` this needs, so a test can supply a fake without a network. */
@@ -64,12 +65,28 @@ export interface RegistryEntry {
   type: RegistryEntryType
   endpoint: string
   description: string
-  requiredCredential: 'basic' | 'verified' | 'either'
-  allowedClaims: string[]
+  /** Only on entries from a registry before 0.4.0. Newer ones say it per tier, in the card's `tierSettings`. */
+  requiredCredential?: 'basic' | 'verified' | 'either'
+  /** Only on entries from a registry before 0.4.0, as above. */
+  allowedClaims?: string[]
   registryController: string
   /** Null when the entry has no Service Cert. */
   serviceCertId: string | null
 }
+
+/** Who may call one tier of a service, and what it may ask for (registry 0.4.0, `zetrix.tierSettings.tier<N>`). */
+export interface RegistryTierSettings {
+  /** The Agent Cert the tier accepts. */
+  agentCert: 'basic' | 'verified' | 'either'
+  idIssuers?: string[]
+  idTypes?: string[]
+  issuingCountries?: 'ANY' | string[]
+  /** The identity claims the tier may ask for, with the owner's consent. */
+  claims?: string[]
+  ageCheck?: boolean
+}
+
+export type RegistryTier = (typeof REGISTRY_TIERS)[number]
 
 export interface RegistryAgentCard {
   /** How the endpoint is spoken to: `A2A`, `MCP` or `web`. */
@@ -79,6 +96,19 @@ export interface RegistryAgentCard {
   supportedTrust: string[]
   capabilityTags: string[]
   agentCardUrl: string
+  /** Per tier, only the tiers the service has tools on. Null when the card has none (registry before 0.4.0) or it cannot be read. */
+  tierSettings: Partial<Record<RegistryTier, RegistryTierSettings>> | null
+  /** Why `tierSettings` on the card could not be read. Such a card gives no tier rules at all, never part of them. */
+  tierSettingsProblem?: string
+  /** The age an age check proves, from 1 to 150. Null when the card has none, or one outside that range. */
+  minimumAge: number | null
+  /**
+   * Every URL the service may be called on. A card from before the list shows its one endpoint. Null when the card's list
+   * cannot be read: then no URL of the service is called, but the rest of the card is still read.
+   */
+  verifiedEndpoints: string[] | null
+  /** Why `verifiedEndpoints` on the card could not be read. */
+  verifiedEndpointsProblem?: string
 }
 
 export type RegistryUnavailableCause = 'unreachable' | 'unreadable' | 'rate_limited' | 'rejected' | 'http_error' | 'bad_reply'
@@ -87,7 +117,21 @@ export type RegistryUnavailable = { available: false; cause: RegistryUnavailable
 export type RegistrySearch = { available: true; total: number; skipped: number; results: RegistryEntry[] } | RegistryUnavailable
 
 export type RegistryEntryRead =
-  | { available: true; found: true; entry: RegistryEntry; agentCard: RegistryAgentCard }
+  | {
+      available: true
+      found: true
+      entry: RegistryEntry
+      agentCard: RegistryAgentCard
+      /**
+       * The card's `zetrix.policy` as read, or null when the card has none (a card from before the registry shows it).
+       * A policy that cannot be read does not fail the entry: it comes back as `{ ok: false, problem }`.
+       */
+      policy: CardPolicyRead | null
+      /** `zetrix.policy` as the registry sent it, for the snapshot cache. Undefined when the card has none. */
+      rawPolicy: unknown
+      /** The whole agent card as the registry sent it, for a check that must see what the wallet does not parse. Never agent output as is. */
+      rawCard: Record<string, unknown>
+    }
   | { available: true; found: false; reason: 'bad_id' | 'not_found' }
   | { available: true; found: false; reason: 'not_active'; listingState: string }
   | RegistryUnavailable
@@ -162,6 +206,63 @@ function did(value: unknown, method: 'zid' | 'oan'): string | null {
   return typeof value === 'string' && value.startsWith(`did:${method}:`) && value.length <= 300 ? value : null
 }
 
+type TierSettingsRead = Pick<RegistryAgentCard, 'tierSettings' | 'tierSettingsProblem'>
+
+/** All of `zetrix.tierSettings` or none of it: a tier that cannot be read must not look like a tier with no rules. */
+function readTierSettings(value: unknown): TierSettingsRead {
+  if (value === undefined || value === null) return { tierSettings: null }
+  const bad = (what: string): TierSettingsRead => ({ tierSettings: null, tierSettingsProblem: `${what} on the card cannot be read` })
+  if (typeof value !== 'object' || Array.isArray(value)) return bad('tierSettings')
+  const out: Partial<Record<RegistryTier, RegistryTierSettings>> = {}
+  for (const tier of REGISTRY_TIERS) {
+    const raw = (value as Record<string, unknown>)[tier]
+    if (raw === undefined) continue
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return bad(tier)
+    const t = raw as Record<string, unknown>
+    if (!AGENT_CERT_LEVELS.has(t.agentCert as string)) return bad(`${tier}.agentCert`)
+    const settings: RegistryTierSettings = { agentCert: t.agentCert as RegistryTierSettings['agentCert'] }
+    for (const key of ['idIssuers', 'idTypes', 'claims'] as const) {
+      if (t[key] === undefined) continue
+      const list = strList(t[key])
+      if (!list) return bad(`${tier}.${key}`)
+      settings[key] = list
+    }
+    if (t.issuingCountries !== undefined) {
+      const countries = t.issuingCountries === 'ANY' ? ('ANY' as const) : strList(t.issuingCountries)
+      if (!countries) return bad(`${tier}.issuingCountries`)
+      settings.issuingCountries = countries
+    }
+    if (t.ageCheck !== undefined) {
+      if (typeof t.ageCheck !== 'boolean') return bad(`${tier}.ageCheck`)
+      settings.ageCheck = t.ageCheck
+    }
+    out[tier] = settings
+  }
+  return { tierSettings: out }
+}
+
+type VerifiedEndpointsRead = Pick<RegistryAgentCard, 'verifiedEndpoints' | 'verifiedEndpointsProblem'>
+
+/**
+ * The card's endpoint list; its one endpoint when the card has no list. A malformed list is read like a malformed
+ * `tierSettings`: null with the reason, never part of it, and the rest of the card is still read. Null means no URL of the
+ * service may be called (service-trust.ts), so the policy tools still work while the calls stay refused.
+ */
+function readVerifiedEndpoints(value: unknown, endpoint: string): VerifiedEndpointsRead {
+  if (value === undefined || value === null) return { verifiedEndpoints: [endpoint] }
+  const bad: VerifiedEndpointsRead = { verifiedEndpoints: null, verifiedEndpointsProblem: 'verifiedEndpoints on the card cannot be read' }
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_LIST_ITEMS) return bad
+  const urls = value.map(endpointOf)
+  return urls.every((u): u is string => u !== null) ? { verifiedEndpoints: urls } : bad
+}
+
+const MIN_AGE = 1
+const MAX_AGE = 150
+
+function readMinimumAge(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= MIN_AGE && value <= MAX_AGE ? value : null
+}
+
 function buildEntry(fields: Record<string, unknown>): RegistryEntry | null {
   const id = typeof fields.id === 'string' && UUID.test(fields.id) ? fields.id : null
   const name = str(fields.name, MAX_NAME_CHARS)
@@ -170,10 +271,14 @@ function buildEntry(fields: Record<string, unknown>): RegistryEntry | null {
   const type = (REGISTRY_ENTRY_TYPES as readonly unknown[]).includes(fields.type) ? (fields.type as RegistryEntryType) : null
   const endpoint = endpointOf(fields.endpoint)
   const description = typeof fields.description === 'string' ? boundText(fields.description, MAX_DESCRIPTION_CHARS) : null
-  const requiredCredential = REQUIRED_CREDENTIALS.has(fields.requiredCredential as string)
-    ? (fields.requiredCredential as RegistryEntry['requiredCredential'])
-    : null
-  const allowedClaims = strList(fields.allowedClaims)
+  // Registry 0.4.0 dropped both. An older entry that carries one must still carry a valid one; null is the same as absent.
+  const requiredCredential =
+    fields.requiredCredential === undefined || fields.requiredCredential === null
+      ? undefined
+      : AGENT_CERT_LEVELS.has(fields.requiredCredential as string)
+        ? (fields.requiredCredential as RegistryEntry['requiredCredential'])
+        : null
+  const allowedClaims = fields.allowedClaims === undefined || fields.allowedClaims === null ? undefined : strList(fields.allowedClaims)
   const registryController = str(fields.registryController, MAX_SHORT_CHARS)
   const serviceCertId = optionalStr(fields.serviceCertId, MAX_SHORT_CHARS)
   if (
@@ -184,14 +289,26 @@ function buildEntry(fields: Record<string, unknown>): RegistryEntry | null {
     !type ||
     !endpoint ||
     description === null ||
-    !requiredCredential ||
-    !allowedClaims ||
+    requiredCredential === null ||
+    allowedClaims === null ||
     !registryController ||
     serviceCertId === undefined
   ) {
     return null
   }
-  return { id, name, didZid, didOan, type, endpoint, description, requiredCredential, allowedClaims, registryController, serviceCertId }
+  return {
+    id,
+    name,
+    didZid,
+    didOan,
+    type,
+    endpoint,
+    description,
+    ...(requiredCredential ? { requiredCredential } : {}),
+    ...(allowedClaims ? { allowedClaims } : {}),
+    registryController,
+    serviceCertId,
+  }
 }
 
 type Fetched = { ok: true; status: number; json: unknown } | RegistryUnavailable
@@ -329,7 +446,13 @@ export async function readRegistryEntry(
       supportedTrust: strList(card.supportedTrust) ?? [],
       capabilityTags: strList(zetrix.capabilityTags) ?? [],
       agentCardUrl,
+      ...readTierSettings(zetrix.tierSettings),
+      minimumAge: readMinimumAge(zetrix.minimumAge),
+      ...readVerifiedEndpoints(zetrix.verifiedEndpoints, entry.endpoint),
     },
+    policy: zetrix.policy === undefined || zetrix.policy === null ? null : parseCardPolicy(zetrix.policy),
+    rawPolicy: zetrix.policy ?? undefined,
+    rawCard: card,
   }
 }
 
@@ -337,126 +460,4 @@ export async function readRegistryEntry(
 export function describeRegistryUnavailable(read: RegistryUnavailable): string {
   if (read.cause === 'rejected') return `The registry refused the query: ${read.detail}.`
   return `registry unavailable (${read.detail}). No endpoint was returned; do not guess one — try again later.`
-}
-
-// ---- the service card, looked up by did:zid (prove_identity's trust step) --------------------------------------------
-
-/**
- * The registry's public card lookup by did:zid. Everything this wallet reads from it is in this block:
- *
- *   GET {REGISTRY_BASE_URL}/v1/entries/by-did/{url-encoded did:zid}/agent-card.json      public, no key
- *     200  the same agent card `GET /v1/entries/:id/agent-card.json` serves, with the AVG address on it:
- *          { name, active, zetrix: { listingState, didZid: { did }, avg: { endpoint } } }
- *     404  no Listed or Suspended entry has that did:zid
- *     400  the did:zid is not one the registry could hold (read as bad_did, not as the registry being down)
- *
- * `zetrix.avg.endpoint` is the verification gateway (AVG) the service's proof requests must name. Only Zetrix sets it, never the
- * portal or the service. A Suspended entry is served with `active: false`.
- */
-export const SERVICE_CARD_BY_DID_PATH = (didZid: string): string => `/v1/entries/by-did/${encodeURIComponent(didZid)}/agent-card.json`
-/** Where on the card the AVG address sits (see {@link SERVICE_CARD_BY_DID_PATH}). */
-const cardAvgUrl = (zetrix: Record<string, unknown>): unknown => {
-  const avg = zetrix.avg
-  return typeof avg === 'object' && avg !== null ? (avg as { endpoint?: unknown }).endpoint : undefined
-}
-
-/** How long a card read is reused before the registry is asked again, so a run of proofs is not one registry call each. */
-export const SERVICE_CARD_CACHE_TTL_MS = 60_000
-const SERVICE_CARD_CACHE_MAX = 500
-
-/** What the trust step needs from a Listed service's card. */
-export interface ServiceCard {
-  didZid: string
-  /** The service name as the registry holds it, bounded to one line. */
-  name: string
-  /** `scheme://host[:port]` of the card's AVG address; null when the card names none, or none that is usable. */
-  avgOrigin: string | null
-}
-
-export type ServiceCardLookup =
-  | { available: true; found: true; card: ServiceCard }
-  | { available: true; found: false; reason: 'bad_did' | 'not_found' }
-  | { available: true; found: false; reason: 'not_active'; listingState: string }
-  | RegistryUnavailable
-
-/**
- * The origin of an AVG address on a card, under the same host rule as the proof request's address (avg-host.ts): https, or plain
- * http on a loopback host off mainnet only; never a private or link-local IP literal; no user name or password. A `network` left
- * out is treated as not mainnet; prove_identity always passes the wallet's own.
- */
-function avgOriginOf(value: unknown, network: string | undefined): string | null {
-  if (typeof value !== 'string' || value.length > 2048) return null
-  let url: URL
-  try {
-    url = new URL(value)
-  } catch {
-    return null
-  }
-  if (url.username !== '' || url.password !== '') return null
-  if (avgUrlProblem(url, network ?? '') !== undefined) return null
-  // URL.host is already lower case with the scheme's default port dropped.
-  return `${url.protocol}//${url.host}`
-}
-
-/** One service card by did:zid, never throwing. */
-export async function lookupServiceCard(
-  baseUrl: string,
-  get: HttpGet,
-  didZid: string,
-  timeoutMs = REGISTRY_TIMEOUT_MS,
-  /** The wallet's network: on mainnet a loopback AVG on the card is refused, as in the proof request's address. */
-  network?: string,
-): Promise<ServiceCardLookup> {
-  const wanted = did(didZid, 'zid')
-  if (!wanted) return { available: true, found: false, reason: 'bad_did' }
-  const fetched = await fetchJson(`${baseUrl.replace(/\/+$/, '')}${SERVICE_CARD_BY_DID_PATH(wanted)}`, get, timeoutMs)
-  // The registry answers 400 only when the did:zid cannot be one of its own: the service is not listed, the registry is not down.
-  if (!('ok' in fetched)) return fetched.cause === 'rejected' ? { available: true, found: false, reason: 'bad_did' } : fetched
-  if (fetched.status === 404) return { available: true, found: false, reason: 'not_found' }
-
-  const card = fetched.json as Record<string, unknown> | null
-  const zetrix = (typeof card === 'object' && card !== null ? card.zetrix : null) as Record<string, unknown> | null
-  if (typeof card !== 'object' || card === null || typeof zetrix !== 'object' || zetrix === null) {
-    return { available: false, cause: 'bad_reply', detail: 'the service card was not an object with a zetrix section' }
-  }
-  // A card for another service is never used for this one.
-  if ((zetrix.didZid as { did?: unknown } | undefined)?.did !== wanted) {
-    return { available: false, cause: 'bad_reply', detail: 'the registry answered with the card of a different did:zid' }
-  }
-  if (card.active !== true || zetrix.listingState !== 'Listed') {
-    return { available: true, found: false, reason: 'not_active', listingState: str(zetrix.listingState, 40) ?? 'unknown' }
-  }
-  const name = str(card.name, MAX_NAME_CHARS)
-  if (!name) return { available: false, cause: 'bad_reply', detail: 'the service card carried no name' }
-  return { available: true, found: true, card: { didZid: wanted, name, avgOrigin: avgOriginOf(cardAvgUrl(zetrix), network) } }
-}
-
-/**
- * {@link lookupServiceCard} behind a short cache. Only answers the registry actually gave are kept (a card, not found, not
- * Listed); an unavailable registry is never cached, so the next proof asks again instead of reusing a failure.
- */
-export function createServiceCardLookup(opts: {
-  baseUrl: string
-  get: HttpGet
-  timeoutMs?: number
-  ttlMs?: number
-  now?: () => number
-  /** The wallet's network, for the AVG host rule (see lookupServiceCard). */
-  network?: string
-}): (didZid: string) => Promise<ServiceCardLookup> {
-  const ttlMs = opts.ttlMs ?? SERVICE_CARD_CACHE_TTL_MS
-  const now = opts.now ?? Date.now
-  const cache = new Map<string, { at: number; read: ServiceCardLookup }>()
-  return async (didZid) => {
-    const hit = cache.get(didZid)
-    if (hit && now() - hit.at < ttlMs) return hit.read
-    cache.delete(didZid)
-    const read = await lookupServiceCard(opts.baseUrl, opts.get, didZid, opts.timeoutMs, opts.network)
-    if (read.available) {
-      // Oldest first out: a Map iterates in insertion order.
-      if (cache.size >= SERVICE_CARD_CACHE_MAX) cache.delete(cache.keys().next().value as string)
-      cache.set(didZid, { at: now(), read })
-    }
-    return read
-  }
 }

@@ -12,7 +12,7 @@ import {
 } from '../policy-cap-bypass'
 import { describePaymentCap, describePolicyGovernedCap, PaymentCapError } from '../payment-guard'
 import { checkAffordability } from '../orchestrator/policy-affordability'
-import { credentialPreflight, VERIFIED_AI_BIRTHCERT } from '../orchestrator/preflight'
+import { credentialPreflight, VERIFIED_AGENT_CERT } from '../orchestrator/preflight'
 import type { OwnerPolicies } from '../clients/policy-read-client'
 
 const JMYR = 'ZTX3WeinXtt28YMyr4vUZ14ddTgEMGeuc1e6b'
@@ -264,13 +264,13 @@ describe('the read-only reports agree with the enforcement', () => {
       caps: { [JMYR]: '1000000', '*': '0' },
       ...(policyGoverns ? { policyGoverns } : {}),
     })
-    const without = await credentialPreflight(mk() as never, { credential: VERIFIED_AI_BIRTHCERT })
+    const without = await credentialPreflight(mk() as never, { credential: VERIFIED_AGENT_CERT })
     expect(without.cap?.wouldPass).toBe(false)
     expect(without.ready).toBe(false)
-    const withPolicy = await credentialPreflight(mk(async () => true) as never, { credential: VERIFIED_AI_BIRTHCERT })
+    const withPolicy = await credentialPreflight(mk(async () => true) as never, { credential: VERIFIED_AGENT_CERT })
     expect(withPolicy.cap).toEqual({ asset: JMYR, capRaw: null, matchedKey: 'policy', wouldPass: true })
     expect(withPolicy.blockers.join(' ')).not.toMatch(/cap/i)
-    const notGoverned = await credentialPreflight(mk(async () => false) as never, { credential: VERIFIED_AI_BIRTHCERT })
+    const notGoverned = await credentialPreflight(mk(async () => false) as never, { credential: VERIFIED_AGENT_CERT })
     expect(notGoverned.cap?.wouldPass).toBe(false)
   })
 

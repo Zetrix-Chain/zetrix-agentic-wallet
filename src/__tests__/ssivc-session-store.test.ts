@@ -67,7 +67,7 @@ describe('createFsSsivcSessionStore', () => {
     expect(await store.get()).toEqual(sample)
   })
 
-  // Check_ai_birthcert_verification replays a stuck receipt with NO user input to work
+  // check_agent_cert_verification replays a stuck receipt with NO user input to work
   // from, so the optional request fields have to survive in the store — otherwise the replayed body
   // silently drops whatever the user originally supplied and the credential is issued without it.
   it('round-trips the optional request fields the credential was paid for', async () => {

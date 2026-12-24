@@ -24,7 +24,7 @@
  */
 
 import type { VcProofProvider } from 'x401-zetrix-client'
-import type { MbiClient, MbiVpCreateBody } from './mbi-client.js'
+import { MbiError, type MbiClient, type MbiVpCreateBody, type MbiVpMultiCreateBody, type MbiVpSingleCreateBody } from './mbi-client.js'
 import type { PresentedNonceStore } from './presented-nonce-store.js'
 import type { IssuerProofKeys } from './resolve-issuer-proof-keys.js'
 
@@ -40,8 +40,20 @@ export type MessageSigner = (message: string) => Promise<{ signBlob: string; pub
 /** Resolves the VC's issuer's BBS+/Ed25519 verification keys (via the ZID resolver). */
 export type IssuerKeyResolver = (vc: unknown) => Promise<IssuerProofKeys>
 
+/** One credential of a multi-credential presentation: the DCQL query id it answers, the VC, and the paths to reveal from it. */
+export interface PresentedCredential {
+  queryId: string
+  vc: unknown
+  revealAttribute: string[]
+}
+
 /** Per-request presentation inputs — supplied by the caller (the client holds the VC). */
 export interface VcPresentInput {
+  /**
+   * Several credentials for one VP. With 2 or more entries this is used and `vc`, `revealAttribute` and `rangeProof` are ignored; with 0 or 1,
+   * those fields are used as before.
+   */
+  credentials?: PresentedCredential[]
   vc: unknown
   /**
    * Dotted disclosure paths (explicit override). When set — including `[]` — it is used
@@ -229,6 +241,19 @@ export function unresolvedRevealPaths(paths: string[], vc?: unknown): string[] |
   return paths.filter((path) => !leaves.has(path))
 }
 
+/** This wallet has already answered the challenge: a nonce is answered once. */
+export class ChallengeAlreadyAnsweredError extends Error {
+  constructor() {
+    super('MbiVpAdapter: this challenge has already been answered, so it will not be answered again. Ask the resource for a new one.')
+  }
+}
+
+/** A finished VP, and the credential whose issuer's keys an OID4VP verifier is given with it. */
+interface SignedVp {
+  vp: unknown
+  issuerVc: unknown
+}
+
 export class MbiVpAdapter implements VcProofProvider {
   constructor(
     private readonly mbi: MbiVpCaller,
@@ -245,12 +270,43 @@ export class MbiVpAdapter implements VcProofProvider {
     nonce: string
     holderDid: string
   }): Promise<{ vp: unknown; ed25519PublicKey: string; bbsPublicKey: string; presentationSubmission: Record<string, unknown> }> {
+    const { vp, issuerVc } = await this.signedVp(input)
+
+    // 4. Issuer's BBS+/Ed25519 keys for the OID4VP submit body (see file docstring). A
+    //    caller-supplied `issuerKeys` overrides the resolver — used when the ZID resolver is
+    //    unreachable (Cloudflare-gated) and the keys were fetched out-of-band.
+    const issuerKeys = this.present.issuerKeys ?? (await this.resolveIssuerKeys(issuerVc))
+
+    // 5. DIF Presentation-Exchange submission the OID4VP verifier requires on submit
+    // (`SubmitPresentationReqDto.presentation_submission` is `@NotNull`).
+    // `createVp`'s input carries no presentation/definition id to correlate against,
+    // but the verifier's own DcqlValidationService treats `descriptor_map` as only an optional
+    // matching hint — it falls back to matching by the VC's own `id`, or by position, when empty
+    // — so a minimal placeholder is sufficient. Session correlation itself is carried by the
+    // top-level `presentation_id` field the SDK sends alongside this, not by these sub-fields.
+    const presentationSubmission = { id: 'presentation', definition_id: 'presentation', descriptor_map: [] }
+
+    return { vp, ed25519PublicKey: issuerKeys.ed25519PublicKey, bbsPublicKey: issuerKeys.bbsPublicKey, presentationSubmission }
+  }
+
+  /**
+   * The VP alone, for a verifier that finds the issuers' keys itself (x401 v2). Same rules as createVp: the reveal list is never
+   * empty and the nonce is answered once.
+   */
+  async createPresentation(nonce: string): Promise<unknown> {
+    return (await this.signedVp({ credentialQuery: undefined, nonce })).vp
+  }
+
+  /** Steps 1 to 3: the VP, signed by the holder. */
+  private async signedVp(input: { credentialQuery: unknown; nonce: string }): Promise<SignedVp> {
     // Reveal set: an explicit caller-supplied `revealAttribute` wins; otherwise derive minimal
     // disclosure from the verifier's DCQL query, resolving each claim path against the presented VC
     // so nested claims map to the right dotted path (`agentName` → `agentIdentityCredential.agentName`).
     // An empty list is never sent: MBI reads `[]` as "reveal all". prove_identity always
     // passes a non-empty list (the default claims when the query names none), so this only stops a
     // caller that forgot to.
+    const multi = this.present.credentials && this.present.credentials.length >= 2 ? this.present.credentials : undefined
+    if (multi) return this.createMultiVp(input, multi)
     const revealAttributes = this.present.revealAttribute ?? dcqlToRevealAttributes(input.credentialQuery, this.present.vc)
     if (revealAttributes.length === 0) {
       throw new Error('MbiVpAdapter: the reveal list is empty, which MBI reads as "reveal all", so nothing was presented. Name the claims to reveal.')
@@ -261,7 +317,7 @@ export class MbiVpAdapter implements VcProofProvider {
     const bind = this.present.bindSession !== false
     const answered = bind && input.nonce ? this.answered : undefined
     if (answered && !(await answered.claim(input.nonce))) {
-      throw new Error('MbiVpAdapter: this challenge has already been answered, so it will not be answered again. Ask the resource for a new one.')
+      throw new ChallengeAlreadyAnsweredError()
     }
     let signing = false
     try {
@@ -274,26 +330,83 @@ export class MbiVpAdapter implements VcProofProvider {
     }
   }
 
+  /** Several credentials in one VP. Every refusal here comes before the nonce is claimed, so nothing is claimed or sent. */
+  private async createMultiVp(input: { nonce: string }, credentials: PresentedCredential[]): Promise<SignedVp> {
+    const audience = this.present.audience
+    if (this.present.bindSession === false || !input.nonce || !audience) {
+      throw new Error(
+        "MbiVpAdapter: a VP of several credentials must be bound to the verifier's session (a nonce and the verifier's audience, with X401_BIND_PRESENTATION not false), so nothing was presented.",
+      )
+    }
+    const body: MbiVpMultiCreateBody = {
+      credentials: credentials.map((c) => ({ queryId: c.queryId, vc: c.vc, revealAttributes: orderRevealPaths(c.revealAttribute, c.vc) })),
+      nonce: input.nonce,
+      audience,
+    }
+    const empty = body.credentials.find((c) => c.revealAttributes.length === 0)
+    if (empty) {
+      throw new Error(`MbiVpAdapter: the reveal list for credential "${empty.queryId}" is empty, which MBI reads as "reveal all", so nothing was presented. Name the claims to reveal.`)
+    }
+
+    const answered = this.answered
+    if (answered && !(await answered.claim(input.nonce))) {
+      throw new ChallengeAlreadyAnsweredError()
+    }
+    let signing = false
+    try {
+      return await this.buildAndSign(
+        input,
+        [],
+        true,
+        () => {
+          signing = true
+        },
+        body,
+        credentials[0].vc,
+      )
+    } catch (e) {
+      if (answered && !signing) await answered.release(input.nonce).catch(() => undefined)
+      throw e
+    }
+  }
+
   /**
-   * The steps of createVp. `beforeSigning` is called just before the holder's key is asked to sign: from then on a signature may exist,
+   * Create, sign and submit. `beforeSigning` is called just before the holder's key is asked to sign: from then on a signature may exist,
    * whatever the call returns, so the challenge counts as answered.
    */
   private async buildAndSign(
-    input: { credentialQuery: unknown; nonce: string; holderDid: string },
+    input: { nonce: string },
     revealAttributes: string[],
     bind: boolean,
     beforeSigning: () => void,
-  ): Promise<{ vp: unknown; ed25519PublicKey: string; bbsPublicKey: string; presentationSubmission: Record<string, unknown> }> {
+    multiBody?: MbiVpMultiCreateBody,
+    issuerVc: unknown = this.present.vc,
+  ): Promise<SignedVp> {
     // 1. Derive the unsigned VP blob (BBS+ selective disclosure server-side, from the issuer's key). The verifier's nonce and audience go with
     //    it: MBI hands them to ms-credential, which writes them into the payload the holder signs in step 2.
-    const createBody: MbiVpCreateBody = {
-      vc: this.present.vc,
-      revealAttributes,
+    let createBody: MbiVpCreateBody
+    if (multiBody) {
+      createBody = multiBody
+    } else {
+      const single: MbiVpSingleCreateBody = { vc: this.present.vc, revealAttributes }
+      if (this.present.rangeProof !== undefined) single.rangeProof = this.present.rangeProof
+      if (bind && input.nonce) single.nonce = input.nonce
+      if (bind && this.present.audience) single.audience = this.present.audience
+      createBody = single
     }
-    if (this.present.rangeProof !== undefined) createBody.rangeProof = this.present.rangeProof
-    if (bind && input.nonce) createBody.nonce = input.nonce
-    if (bind && this.present.audience) createBody.audience = this.present.audience
-    const created = await this.mbi.createVp(createBody, this.signMessage)
+    let created
+    try {
+      created = await this.mbi.createVp(createBody, this.signMessage)
+    } catch (e) {
+      if (multiBody && e instanceof MbiError && e.mbiStatus === 1002 && Array.isArray(e.details)) {
+        const lines = (e.details as Array<{ queryId?: string; code?: string; message?: string }>).map((d) => [d.queryId, d.code].filter(Boolean).join(': ') + (d.message ? ` (${d.message})` : ''))
+        throw new Error(`MbiVpAdapter: MBI refused the presentation of several credentials: ${lines.join('; ')}`, { cause: e })
+      }
+      throw e
+    }
+    if (multiBody && created.credentialCount !== undefined && created.credentialCount !== multiBody.credentials.length) {
+      throw new Error(`MbiVpAdapter: the VP blob covers ${created.credentialCount} credentials but ${multiBody.credentials.length} were requested, so the blob does not match the request and was not signed.`)
+    }
 
     const blobId = created.blobId
     const blob = created.blob
@@ -312,25 +425,6 @@ export class MbiVpAdapter implements VcProofProvider {
       throw new Error('MbiVpAdapter: /vp/ext/submit did not return vp (includeVp not honored?)')
     }
 
-    // 4. Issuer's BBS+/Ed25519 keys for the OID4VP submit body (see file docstring). A
-    //    caller-supplied `issuerKeys` overrides the resolver — used when the ZID resolver is
-    //    unreachable (Cloudflare-gated) and the keys were fetched out-of-band.
-    const issuerKeys = this.present.issuerKeys ?? (await this.resolveIssuerKeys(this.present.vc))
-
-    // 5. DIF Presentation-Exchange submission the OID4VP verifier requires on submit
-    // (`SubmitPresentationReqDto.presentation_submission` is `@NotNull`).
-    // `createVp`'s input carries no presentation/definition id to correlate against,
-    // but the verifier's own DcqlValidationService treats `descriptor_map` as only an optional
-    // matching hint — it falls back to matching by the VC's own `id`, or by position, when empty
-    // — so a minimal placeholder is sufficient. Session correlation itself is carried by the
-    // top-level `presentation_id` field the SDK sends alongside this, not by these sub-fields.
-    const presentationSubmission = { id: 'presentation', definition_id: 'presentation', descriptor_map: [] }
-
-    return {
-      vp: submitted.vp,
-      ed25519PublicKey: issuerKeys.ed25519PublicKey,
-      bbsPublicKey: issuerKeys.bbsPublicKey,
-      presentationSubmission,
-    }
+    return { vp: submitted.vp, issuerVc }
   }
 }

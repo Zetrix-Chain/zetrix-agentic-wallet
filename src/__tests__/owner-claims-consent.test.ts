@@ -11,12 +11,15 @@ import { defaultRevealFor } from '../default-reveal.js'
 import { createTools } from '../mcp-tools.js'
 import { claimWords, consentIdFor, consentQuestion, disclosedClaims, personalClaims, revealSetFor } from '../orchestrator/disclosure-consent.js'
 import { fakeAvgFetch } from './helpers/fake-avg.js'
-import { fakeRegistry } from './helpers/fake-registry.js'
 
 const AVG = 'https://avg.test'
 const TPL = 'tpl-verified'
 
-/** Verified Agent Cert 1.1.0 (testnet), every attribute key in the template's own order (TEMPLATE_ONCHAIN_REFERENCE.md §0). */
+/**
+ * Verified Agent Cert 1.1.0 (testnet, retired 2026-12-24), every attribute key in the template's own order
+ * (TEMPLATE_ONCHAIN_REFERENCE.md §0). Kept on purpose, under the root the fake gateway asks with, as the widest set of owner
+ * claims the wallet must word and gate (ownerId and its type above all); the live (AZW) 2.0.0 template holds fewer of them.
+ */
 const VERIFIED_AGENT_CERT_CLAIMS = [
   'id',
   'agentName',
@@ -39,7 +42,7 @@ const VERIFIED_AGENT_CERT_CLAIMS = [
 /** The eight owner claims the product rules let a service ask for with consent. */
 const EXTRA_OWNER_CLAIMS = ['ownerType', 'ownerConsent', 'ownerName', 'ownerId', 'ownerIdType', 'ownerPhoneNumber', 'dob', 'countryOfOrigin']
 
-/** The claims only the mainnet Verified AI Birthcert carries. */
+/** The claims only the mainnet Verified Agent Cert carries. */
 const MAINNET_ONLY_CLAIMS = ['ownerReference', 'evidenceReference', 'additionalDetails']
 
 const SUBJECT: Record<string, string> = {
@@ -64,13 +67,13 @@ const SUBJECT: Record<string, string> = {
 const credential = (subject: Record<string, string> = SUBJECT) => ({
   id: 'did:zid:vc-1',
   validUntil: '2099-01-01T00:00:00Z',
-  credentialSubject: { id: 'did:zid:h', verifiedAgentCert: { ...subject } },
+  credentialSubject: { id: 'did:zid:h', '(azw)VerifiedAgentCert': { ...subject } },
 })
 const withoutIdType = () => {
   const { ownerIdType: _drop, ...rest } = SUBJECT
   return credential(rest)
 }
-const path = (claim: string) => `verifiedAgentCert.${claim}`
+const path = (claim: string) => `(azw)VerifiedAgentCert.${claim}`
 
 const header = Buffer.from(
   JSON.stringify({ request_id: 'req-1', request_uri: `${AVG}/v1/presentation/req-1`, verification_data: { requestUri: `${AVG}/v1/presentation/req-1`, nonce: 'n1' }, nonce: 'n1' }),
@@ -82,18 +85,16 @@ function setup(claims: readonly string[], vc: unknown = credential(), network = 
   const avg = fakeAvgFetch({ baseUrl: AVG, presentationId: 'req-1', nonce: 'n1', templateId: TPL, claims: [...claims] })
   const wallet = { respondToChallenge: vi.fn().mockResolvedValue({ headerValue: 'HDR', verified: true, presentationId: 'req-1' }) }
   const deps = {
-    config: { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network, verifierPin: AVG, aiBirthcertVerifiedTemplateId: TPL },
+    config: { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network, oid4vpBaseUrl: AVG, agentCertVerifiedTemplateId: TPL },
     cache: { get: vi.fn(async () => ({ templateId: TPL, vc, issuedAt: '2026-01-01T00:00:00Z', validUntil: '2099-01-01T00:00:00Z' })), set: vi.fn(), list: vi.fn(async () => []) },
     makeWallet: vi.fn().mockReturnValue(wallet),
-    avgPresentationFor: vi.fn(() => createAvgPresentationClient({ baseUrl: AVG, fetchImpl: avg.fetch })),
-    // The fake gateway names service did:zid:dummy-service; its registry card points at this gateway.
-    registry: fakeRegistry({ 'did:zid:dummy-service': { name: 'dummy', avgUrl: AVG } }).dep(),
+    avgPresentation: createAvgPresentationClient({ baseUrl: AVG, fetchImpl: avg.fetch }),
   }
   return { tools: createTools(deps as never), deps, wallet, calls: avg.calls }
 }
 
-describe('the gateway query to the reveal list, under the verifiedAgentCert root', () => {
-  it.each(VERIFIED_AGENT_CERT_CLAIMS)('maps a request for %s to verifiedAgentCert.%s', (claim) => {
+describe('the gateway query to the reveal list, under the (azw)VerifiedAgentCert root', () => {
+  it.each(VERIFIED_AGENT_CERT_CLAIMS)('maps a request for %s to (azw)VerifiedAgentCert.%s', (claim) => {
     expect(dcqlToRevealAttributes(buildQuery(TPL, [claim]), credential())).toEqual([path(claim)])
   })
 
@@ -125,11 +126,11 @@ describe('plain words for every claim', () => {
 describe('the default set holds no personal claim', () => {
   it('is still the agent name, the evidence provider and the owner-verified flag, on both networks', () => {
     expect(defaultRevealFor('verified')).toEqual([path('agentName'), path('evidenceProvider'), path('ownerVerified')])
-    expect(defaultRevealFor('verified', { credentialSubject: { verifiedAiBirthcert: {} } })).toEqual(['verifiedAiBirthcert.agentName', 'verifiedAiBirthcert.evidenceProvider', 'verifiedAiBirthcert.ownerVerified'])
+    expect(defaultRevealFor('verified', { credentialSubject: { 'verifiedAgentCert1.0.0': {} } })).toEqual(['verifiedAgentCert1.0.0.agentName', 'verifiedAgentCert1.0.0.evidenceProvider', 'verifiedAgentCert1.0.0.ownerVerified'])
   })
 
   it.each([...EXTRA_OWNER_CLAIMS, ...MAINNET_ONLY_CLAIMS])('needs a yes for %s on either root', (claim) => {
-    expect(personalClaims([path(claim), `verifiedAiBirthcert.${claim}`])).toEqual([path(claim), `verifiedAiBirthcert.${claim}`])
+    expect(personalClaims([path(claim), `verifiedAgentCert1.0.0.${claim}`])).toEqual([path(claim), `verifiedAgentCert1.0.0.${claim}`])
   })
 })
 
@@ -149,7 +150,7 @@ describe('the ID number goes with its type', () => {
   it.each([
     ['the gateway asks for it', { credentialQuery: buildQuery(TPL, ['ownerId']) }],
     ['the caller names it', { credentialQuery: buildQuery(TPL, ['agentName']), revealAttribute: [path('ownerId')] }],
-    ['a parent path covers it', { credentialQuery: buildQuery(TPL, ['agentName']), revealAttribute: ['verifiedAgentCert'] }],
+    ['a parent path covers it', { credentialQuery: buildQuery(TPL, ['agentName']), revealAttribute: ['(azw)VerifiedAgentCert'] }],
     ['everything is revealed', { credentialQuery: { credentials: [{ id: TPL }] } }],
   ])('refuses OWNER_ID_TYPE_MISSING when %s and the credential has no ID type', (_case, opts) => {
     expect(() => revealSetFor({ ...opts, vc: withoutIdType() })).toThrow(expect.objectContaining({ code: 'OWNER_ID_TYPE_MISSING' }))
@@ -187,7 +188,7 @@ describe('prove_identity: a fake gateway asks for the extra owner claims', () =>
 
     const out = await tools.prove_identity({ proofRequest: header, ownerConsent: { consentId: first.consentId as string, approved: true } })
     expect(out).toMatchObject({ proofResponseHeader: 'HDR' })
-    expect(deps.makeWallet).toHaveBeenCalledWith(expect.objectContaining({ revealAttribute: [path('agentName'), path('ownerId'), path('ownerIdType'), path('dob')] }), AVG)
+    expect(deps.makeWallet).toHaveBeenCalledWith(expect.objectContaining({ revealAttribute: [path('agentName'), path('ownerId'), path('ownerIdType'), path('dob')] }))
     expect(wallet.respondToChallenge).toHaveBeenCalledTimes(1)
   })
 
@@ -225,11 +226,7 @@ describe('review round 1: a bare claim name the caller passes is read as the cre
   })
 })
 
-describe('review round 1: the OWNER_ID_TYPE_MISSING wording follows the network', () => {
-  const mainnetVc = () => {
-    const { ownerIdType: _drop, ...rest } = SUBJECT
-    return { id: 'did:zid:vc-1', credentialSubject: { id: 'did:zid:h', verifiedAiBirthcert: { ...rest } } }
-  }
+describe('the OWNER_ID_TYPE_MISSING wording follows the credential, not the network', () => {
   const refusal = (fn: () => unknown): Error & { code?: string } => {
     try {
       fn()
@@ -239,25 +236,19 @@ describe('review round 1: the OWNER_ID_TYPE_MISSING wording follows the network'
     throw new Error('expected a refusal')
   }
 
-  it('on testnet, says the owner needs a Verified Agent Cert issued with the ID type', () => {
-    const e = refusal(() => revealSetFor({ credentialQuery: buildQuery(TPL, ['ownerId']), vc: withoutIdType(), network: 'zetrix:testnet' }))
+  it('an Agent Cert without the ID type: the owner needs one issued with the ID type', () => {
+    const e = refusal(() => revealSetFor({ credentialQuery: buildQuery(TPL, ['ownerId']), vc: withoutIdType() }))
     expect(e.code).toBe('OWNER_ID_TYPE_MISSING')
     expect(e.message).toMatch(/Verified Agent Cert issued with the ID type/)
+    expect(e.message).not.toMatch(/mainnet/)
   })
 
-  // mainnet issues the Verified Agent Cert now; the credential with an ID number and no ID type is a legacy AI Birthcert.
-  it('on mainnet, names the legacy AI Birthcert as the credential without an ID type, and does not send the owner after a Verified Agent Cert', () => {
-    const e = refusal(() => revealSetFor({ credentialQuery: { credentials: [{ id: TPL }] }, vc: mainnetVc(), network: 'zetrix:mainnet' }))
-    expect(e.code).toBe('OWNER_ID_TYPE_MISSING')
-    expect(e.message).toMatch(/Verified AI Birthcert issued on mainnet before Agent Cert carries no ID type/)
-    expect(e.message).toMatch(/Ask again without the ID number/)
-    expect(e.message).not.toMatch(/Verified Agent Cert/)
-    expect(e.message).not.toMatch(/for now/)
-  })
-
-  it('prove_identity passes the network through', async () => {
+  it('prove_identity on mainnet with an Agent Cert lacking the type does not blame mainnet', async () => {
     const { tools } = setup(['agentName', 'ownerId'], withoutIdType(), 'zetrix:mainnet')
-    await expect(tools.prove_identity({ proofRequest: header })).rejects.toMatchObject({ code: 'OWNER_ID_TYPE_MISSING', message: expect.stringMatching(/mainnet/) })
+    await expect(tools.prove_identity({ proofRequest: header })).rejects.toMatchObject({
+      code: 'OWNER_ID_TYPE_MISSING',
+      message: expect.not.stringMatching(/mainnet/),
+    })
   })
 })
 
@@ -266,7 +257,7 @@ describe('review round 1: create_verification_qr never reveals the ID number wit
   const qrTools = (network = 'zetrix:testnet') => {
     const createVerificationLink = vi.fn().mockResolvedValue(qrLink)
     const deps = {
-      config: { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network, aiBirthcertVerifiedTemplateId: TPL },
+      config: { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network, agentCertVerifiedTemplateId: TPL },
       cache: { get: vi.fn(), set: vi.fn(), list: vi.fn(async () => []) },
       makeWallet: vi.fn(),
       createVerificationLink,
@@ -302,11 +293,12 @@ describe('review round 1: create_verification_qr never reveals the ID number wit
     expect(createVerificationLink).not.toHaveBeenCalled()
   })
 
-  it('uses the mainnet wording on mainnet', async () => {
+  it('on mainnet, words the refusal by the credential, not the network', async () => {
     const { tools, createVerificationLink } = qrTools('zetrix:mainnet')
     const out = (await tools.create_verification_qr({ vc: withoutIdType(), revealAttribute: [path('ownerId')] })) as { created: boolean; reason: string }
     expect(out.created).toBe(false)
-    expect(out.reason).toMatch(/issued on mainnet before Agent Cert/)
+    expect(out.reason).toMatch(/Verified Agent Cert issued with the ID type/)
+    expect(out.reason).not.toMatch(/mainnet/)
     expect(createVerificationLink).not.toHaveBeenCalled()
   })
 

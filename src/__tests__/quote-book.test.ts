@@ -31,7 +31,7 @@ describe('QuoteBook', () => {
   })
 
   it.each([
-    ['another tool', { ...binding, tool: 'request_ai_birthcert_verification' as const }],
+    ['another tool', { ...binding, tool: 'request_agent_cert_verification' as const }],
     ['another credential', { ...binding, subject: 'did:zid:t-2' }],
     ['other details', { ...binding, details: '{"agentName":"B"}' }],
   ])('is refused for %s', (_n, other) => {

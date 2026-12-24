@@ -16,13 +16,21 @@
  * duplicate charge into one the wallet had promised would not happen.
  */
 
-import { aiBirthcertChoice, type AiBirthcertKind } from './birthcert-choice.js'
+import { agentCertChoice, type AgentCertKind } from './agent-cert-choice.js'
 import type { NextStep } from './next-step.js'
-import { describePaymentCap, describePolicyGovernedCap, type PaymentCapDescription } from '../payment-guard.js'
+import { aiBirthcertRetiredPreflightMessage, type HeldAiBirthcert } from '../retired-ai-birthcert.js'
+import { capRaiseHintShort, describePaymentCap, describePolicyGovernedCap, type PaymentCapDescription } from '../payment-guard.js'
 import type { TokenBalanceResult } from '../clients/token-balance-client.js'
 
-/** The Verified AI Birthcert (myid SSIVC), as opposed to a template-issued credential. */
-export const VERIFIED_AI_BIRTHCERT = 'verified_ai_birthcert'
+/** The Verified Agent Cert (myid SSIVC), as opposed to a template-issued credential. */
+export const VERIFIED_AGENT_CERT = 'verified_agent_cert'
+/** The value's name before the Agent Cert rename. Still accepted everywhere the Verified one is, never advertised. */
+export const LEGACY_VERIFIED_AGENT_CERT = 'verified_ai_birthcert'
+
+/** True for the exact Verified Agent Cert credential value, current or legacy. Loose names are agentCertKindOfName's job. */
+export function isVerifiedAgentCertCredential(value: unknown): boolean {
+  return value === VERIFIED_AGENT_CERT || value === LEGACY_VERIFIED_AGENT_CERT
+}
 
 /** Native gas is quoted under this asset code, never a contract address. */
 const NATIVE = 'ZTX'
@@ -72,9 +80,14 @@ export interface PreflightResult {
   alreadyHeld?: HeldCredential & { replacing?: true }
   /**
    * Verified only: the wallet holds an expired one, which a new one would replace. Nothing stops on it, and the fee is
-   * read as a replacement's; request_ai_birthcert_verification still asks the user before replacing it.
+   * read as a replacement's (BR-07); request_agent_cert_verification still asks the user before replacing it (BR-13).
    */
   replacesExpired?: { label: string; vcId?: string; validUntil?: string }
+  /**
+   * Set when nothing valid of this Agent Cert kind is held but an old AI Birthcert of that kind is: it is no longer accepted, so a
+   * new one is a first issuance. `message` starts with AI_BIRTHCERT_RETIRED. Nothing else in the result depends on it.
+   */
+  retiredHeld?: { vcId?: string; message: string }
   /** True only when nothing in `blockers` stands in the way. */
   ready: boolean
   fee?: PreflightFee
@@ -95,14 +108,14 @@ export interface PreflightResult {
    */
   unusedPayment?: { agentName: string; linkOpen: boolean; settling?: true; note: string }
   /**
-   * Present on every AI Birthcert result (either kind): what the agent must do when the user did not say Basic or
+   * Present on every Agent Cert result (either kind): what the agent must do when the user did not say Basic or
    * Verified. Guidance only; nothing priced or reported ready depends on it.
    */
   choice?: string
 }
 
 export interface PreflightInput {
-  /** `VERIFIED_AI_BIRTHCERT`, or a templateId / known template name. */
+  /** `VERIFIED_AGENT_CERT`, or a templateId / known template name. */
   credential: string
   /**
    * Only used for the Verified path, and only to satisfy the server — the fee does not depend on
@@ -119,11 +132,13 @@ export interface PreflightInput {
 }
 
 export interface PreflightDeps {
-  /** True when `credential` names the Basic AI Birthcert (by name or template id). Optional: absent, only the Verified one is recognised. */
-  isBasicAiBirthcert?: (credential: string) => boolean
+  /** True when `credential` names the Basic Agent Cert (by name or template id). Optional: absent, only the Verified one is recognised. */
+  isBasicAgentCert?: (credential: string) => boolean
   /** Whether the wallet already holds a valid copy of the credential, answered locally. Optional: absent, nothing is checked. */
   findHeld?: (credential: string) => Promise<HeldCredential | undefined>
-  /** `requestAiBirthcertVerification` with `dryRun`, returning `{ quote }` or `{ error }`. */
+  /** An old AI Birthcert of this Agent Cert kind the wallet still holds. Optional: absent, nothing is said about one. */
+  findRetiredHeld?: (kind: AgentCertKind) => Promise<HeldAiBirthcert | undefined>
+  /** `requestAgentCertVerification` with `dryRun`, returning `{ quote }` or `{ error }`. */
   quoteVerified: (input: { agentName: string; dryRun: true; replacing?: true }) => Promise<Record<string, unknown>>
   /** `subscribeAndIssue` with `dryRun`, returning `{ quote, schema? }` or `{ reason }`. */
   quoteTemplate: (templateId: string) => Promise<Record<string, unknown>>
@@ -137,7 +152,7 @@ export interface PreflightDeps {
    */
   findUnusedPayment?: () => Promise<{ agentName: string; linkOpen: boolean; settling?: true } | undefined>
   /**
-   * Why this credential cannot be issued at all (a legacy AI Birthcert template), or undefined. Asked after the free
+   * Why this credential cannot be issued at all (a legacy Agent Cert template), or undefined. Asked after the free
    * held-credential check, so "you already have one" still answers, and before anything is priced.
    */
   issuanceRefusal?: (credential: string) => string | undefined
@@ -153,11 +168,22 @@ function placeholderAgentName(): string {
 }
 
 export async function credentialPreflight(deps: PreflightDeps, input: PreflightInput): Promise<PreflightResult> {
+  const out = await preflightOf(deps, input)
+  // Nothing of this kind counted as held: say so when what the wallet still has is an old AI Birthcert, so "none held" is not the
+  // whole story. Only improves wording; a failed lookup says nothing.
+  if (out.alreadyHeld || out.replacesExpired || !deps.findRetiredHeld) return out
+  const kind: AgentCertKind | undefined = isVerifiedAgentCertCredential(input.credential) ? 'verified' : deps.isBasicAgentCert?.(input.credential) ? 'basic' : undefined
+  const retired = kind ? await deps.findRetiredHeld(kind).catch(() => undefined) : undefined
+  if (!retired) return out
+  return { ...out, retiredHeld: { ...(retired.vcId ? { vcId: retired.vcId } : {}), message: aiBirthcertRetiredPreflightMessage(retired) } }
+}
+
+async function preflightOf(deps: PreflightDeps, input: PreflightInput): Promise<PreflightResult> {
   const blockers: string[] = []
   const notChecked: string[] = []
-  const isVerified = input.credential === VERIFIED_AI_BIRTHCERT
-  const kind: AiBirthcertKind | undefined = isVerified ? 'verified' : deps.isBasicAiBirthcert?.(input.credential) ? 'basic' : undefined
-  const choice = kind ? { choice: aiBirthcertChoice(kind) } : {}
+  const isVerified = isVerifiedAgentCertCredential(input.credential)
+  const kind: AgentCertKind | undefined = isVerified ? 'verified' : deps.isBasicAgentCert?.(input.credential) ? 'basic' : undefined
+  const choice = kind ? { choice: agentCertChoice(kind) } : {}
 
   // FIRST, and free: if the wallet already holds this credential, nothing below matters. The paid call has its own guard
   // against replacing a valid credential, but by then the agent has already walked the user through choosing a name.
@@ -198,7 +224,7 @@ export async function credentialPreflight(deps: PreflightDeps, input: PreflightI
       } else {
         notChecked.push(
           'Preflight only looks at credentials this wallet has already saved. A credential that was paid for and issued but not yet collected with ' +
-            'check_ai_birthcert_verification would not show here.',
+            'check_agent_cert_verification would not show here.',
         )
       }
     } catch (e) {
@@ -233,7 +259,7 @@ export async function credentialPreflight(deps: PreflightDeps, input: PreflightI
       if (found) {
         unusedPayment = { ...found, note: unusedPaymentNote(found) }
         notChecked.push(
-          'Whether the service still accepts the earlier payment. If it refuses the earlier payment, request_ai_birthcert_verification ' +
+          'Whether the service still accepts the earlier payment. If it refuses the earlier payment, request_agent_cert_verification ' +
             'says so and pays nothing; a new link would then cost the fee again, and the user must agree to that first.',
         )
       }
@@ -382,7 +408,7 @@ export async function credentialPreflight(deps: PreflightDeps, input: PreflightI
     ...(schema ? { schema } : {}),
     blockers,
     notChecked: [...notChecked, ...gasNotes, ...uncheckable(isVerified, isFree)],
-    // An AI Birthcert carries the `choice` question; a bare collect_details made weaker models skip it (review R1).
+    // An Agent Cert carries the `choice` question; a bare collect_details made weaker models skip it (review R1).
     nextStep: blockers.length > 0 ? 'resolve_blockers' : kind ? 'confirm_kind_then_collect_details' : 'collect_details',
     ...choice,
   }
@@ -393,14 +419,14 @@ function unusedPaymentNote(found: { agentName: string; linkOpen: boolean; settli
   if (found.settling) {
     return (
       'No new payment is needed for the next verification link: an earlier payment is still being settled, and ' +
-      'request_ai_birthcert_verification follows that payment rather than paying again. Do not ask the user to agree to a fee ' +
-      'for it. Its outcome is not known yet, so do not tell the user it succeeded; call check_ai_birthcert_verification to ' +
+      'request_agent_cert_verification follows that payment rather than paying again. Do not ask the user to agree to a fee ' +
+      'for it. Its outcome is not known yet, so do not tell the user it succeeded; call check_agent_cert_verification to ' +
       `follow it (it was for the name "${found.agentName}").`
     )
   }
   const head =
     'No new payment is needed for the next verification link: an earlier payment has not been used yet (it is only used up once ' +
-    'the credential is issued), and request_ai_birthcert_verification reuses it. Do not ask the user to agree to a fee for it, and do ' +
+    'the credential is issued), and request_agent_cert_verification reuses it. Do not ask the user to agree to a fee for it, and do ' +
     'not count it as another payment. The fee below is what a link costs when there is no earlier payment.'
   return found.linkOpen
     ? `${head} Its link is still open: calling with the same name, "${found.agentName}", hands back that same link, and a different ` +
@@ -432,14 +458,15 @@ export function renderAmount(raw: string, balance: TokenBalanceResult): string {
  */
 export function renderCapBlocker(cap: PaymentCapDescription, requiredRaw: string, feeBalance: TokenBalanceResult): string {
   const requiredHuman = renderAmount(requiredRaw, feeBalance)
+  const hint = capRaiseHintShort(cap.asset)
   if (cap.capRaw === null) {
-    return `No spending limit applies to ${cap.asset}, and limits are configured — so this payment would be refused. Set a limit keyed by "${cap.asset}".`
+    return `No spending limit applies to ${cap.asset}, and limits are configured — so this payment would be refused. Set a limit keyed by "${cap.asset}". ${hint}`
   }
   const capHuman = renderAmount(cap.capRaw, feeBalance)
   const misKeyed = cap.matchedKey !== cap.asset
   return misKeyed
-    ? `The spending limit that applies is ${capHuman} (from the "*" fallback — no limit is set for ${cap.asset}), and this needs ${requiredHuman}.`
-    : `The spending limit for ${cap.asset} is ${capHuman}, and this needs ${requiredHuman}.`
+    ? `The spending limit that applies is ${capHuman} (from the "*" fallback — no limit is set for ${cap.asset}), and this needs ${requiredHuman}. ${hint}`
+    : `The spending limit for ${cap.asset} is ${capHuman}, and this needs ${requiredHuman}. ${hint}`
 }
 
 /**

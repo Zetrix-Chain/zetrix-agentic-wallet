@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 /**
- * QA saw the agent tell a user "you'd pay the fee up front" for a Verified AI Birthcert while the issuing service was
+ * QA saw the agent tell a user "you'd pay the fee up front" for a Verified Agent Cert while the issuing service was
  * running without payment. The wallet's own text stated the fee as fact. Whether a fee applies comes from the readiness
  * check, so every place that says "paid up front" has to say it as a condition.
  */
@@ -14,7 +14,7 @@ const SOURCES: Array<[string, string]> = [
   ['SKILL.md', readDoc('openclaw-plugin', 'skills', 'zetrix-agentic-wallet', 'SKILL.md')],
   ['USER_GUIDE.md', readDoc('openclaw-plugin', 'USER_GUIDE.md')],
   ['README.md', readDoc('README.md')],
-  ['birthcert-choice.ts', readDoc('src', 'orchestrator', 'birthcert-choice.ts')],
+  ['agent-cert-choice.ts', readDoc('src', 'orchestrator', 'agent-cert-choice.ts')],
   ['index.ts (tool descriptions)', readDoc('src', 'index.ts')],
   ['preflight.ts', readDoc('src', 'orchestrator', 'preflight.ts')],
 ]
@@ -39,12 +39,12 @@ describe('the Verified fee is never stated as fact', () => {
   })
 
   it('the three places an agent or user reads about the Verified kind say nothing is paid when the check says so', () => {
-    for (const [name, text] of SOURCES.filter(([n]) => ['SKILL.md', 'USER_GUIDE.md', 'birthcert-choice.ts'].includes(n))) {
+    for (const [name, text] of SOURCES.filter(([n]) => ['SKILL.md', 'USER_GUIDE.md', 'agent-cert-choice.ts'].includes(n))) {
       expect(text, name).toMatch(/nothing is paid/)
     }
   })
 
   it('the kind-choice note tells the agent not to assume either kind is free or paid', () => {
-    expect(SOURCES.find(([n]) => n === 'birthcert-choice.ts')?.[1]).toMatch(/never assume either kind is free or paid/)
+    expect(SOURCES.find(([n]) => n === 'agent-cert-choice.ts')?.[1]).toMatch(/never assume either kind is free or paid/)
   })
 })

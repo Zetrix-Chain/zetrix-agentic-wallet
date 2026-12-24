@@ -2,7 +2,7 @@
  * The user's yes, tied to the price they saw.
  *
  * A plain `confirm: true` said only that the user agreed to something: the confirmed call then fetched a fresh payment
- * request and paid whatever it said, and the Verified birthcert could switch from sponsored to self-paid gas on the
+ * request and paid whatever it said, and the Verified Agent Cert could switch from sponsored to self-paid gas on the
  * way. Now `confirm` is the quote itself, echoed back, and the wallet pays only when the payment request it is about to
  * pay matches it field for field. Anything else stops before payment and asks again with the new price.
  *
@@ -95,7 +95,7 @@ export const QUOTE_TTL_MINUTES = QUOTE_TTL_MS / 60000
 
 /** What a quote was given for: the tool, the credential (template id or agent name) and the request's details, canonical. */
 export interface QuoteBinding {
-  tool: 'request_ai_birthcert_verification' | 'subscribe_and_issue'
+  tool: 'request_agent_cert_verification' | 'subscribe_and_issue'
   subject: string
   details: string
 }

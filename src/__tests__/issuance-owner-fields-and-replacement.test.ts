@@ -1,5 +1,5 @@
 /**
- * The Verified AI Birthcert request:
+ * The Verified Agent Cert request, against PRD v1.3.2 §2.1:
  * - the owner fields the credential service sets (ownerType, ownerVerified, evidenceAssuranceLevel) are SSIVC's to set,
  *   never the agent's, so a call that tries to set them is refused, and the wallet never sends them;
  * - a request that replaces a held cert says so: `replacing: true` on the quote and on the session request;
@@ -8,8 +8,8 @@
  */
 import { describe, it, expect, vi } from 'vitest'
 import { createHash } from 'node:crypto'
-import { requestAiBirthcertVerification, checkAiBirthcertVerification } from '../orchestrator/verify-ai-birthcert'
-import { credentialPreflight, VERIFIED_AI_BIRTHCERT } from '../orchestrator/preflight'
+import { requestAgentCertVerification, checkAgentCertVerification } from '../orchestrator/verify-agent-cert'
+import { credentialPreflight, VERIFIED_AGENT_CERT } from '../orchestrator/preflight'
 import { subscribeAndIssue } from '../orchestrator/subscribe'
 import { canonicalizeJson } from '../canonical-json'
 import { orderAccepts } from '../accept-selection'
@@ -70,13 +70,13 @@ function makeDeps(opts: { held?: unknown; freeQuote?: boolean } = {}) {
 }
 
 const run = (deps: unknown, input: Record<string, unknown>) =>
-  requestAiBirthcertVerification(deps as never, input as never) as Promise<Record<string, any>>
+  requestAgentCertVerification(deps as never, input as never) as Promise<Record<string, any>>
 
 /** A call with the price already agreed, so it reaches the payment it is about. */
 const runConfirmed = (deps: unknown, input: Record<string, unknown>) => {
   const confirm = quoteOf(orderAccepts([SAMPLE_ACCEPT] as never[], 'sponsored')[0] as never)
   const i = { ...input, confirm }
-  return requestAiBirthcertVerification(deps as never, confirmedInput(i, verificationBindingFor(i)) as never) as Promise<Record<string, any>>
+  return requestAgentCertVerification(deps as never, confirmedInput(i, verificationBindingFor(i)) as never) as Promise<Record<string, any>>
 }
 
 const bodyOf = (fn: { mock: { calls: unknown[][] } }, call = 0) => fn.mock.calls[call][0] as Record<string, unknown>
@@ -160,7 +160,7 @@ describe('ownerType, ownerVerified and evidenceAssuranceLevel are set by SSIVC, 
       agentPurpose: 'Settle invoices', ownerType: 'Individual', ownerVerified: 'true', evidenceAssuranceLevel: 'high',
     }
 
-    await checkAiBirthcertVerification(deps as never)
+    await checkAgentCertVerification(deps as never)
 
     expect(pay).not.toHaveBeenCalled()
     const body = bodyOf(createSessionWithReceipt)
@@ -317,18 +317,18 @@ describe('a replacement says so: replacing=true on the quote and the session req
     const quoteVerified = vi.fn().mockResolvedValue({ quote: { asset: 'ZTX', maxAmountRequired: '0', gasModel: 'self', paymentRequired: false } })
     const out = await credentialPreflight(
       {
-        findHeld: vi.fn().mockResolvedValue({ label: 'Verified AI Birthcert', vcId: 'did:zid:held-expired', validUntil: '2026-01-01T00:00:00Z', expired: true }),
+        findHeld: vi.fn().mockResolvedValue({ label: 'Verified Agent Cert', vcId: 'did:zid:held-expired', validUntil: '2026-01-01T00:00:00Z', expired: true }),
         quoteVerified,
         quoteTemplate: vi.fn(),
         queryTokenBalance: vi.fn().mockResolvedValue({ token: 'ZTX', balance: '0', decimals: 6, display: '0 ZTX' }),
         caps: undefined,
       } as never,
-      { credential: VERIFIED_AI_BIRTHCERT },
+      { credential: VERIFIED_AGENT_CERT },
     )
 
     expect(quoteVerified).toHaveBeenCalledWith(expect.objectContaining({ dryRun: true, replacing: true }))
     expect(out.alreadyHeld).toBeUndefined()
-    expect(out.replacesExpired).toEqual({ label: 'Verified AI Birthcert', vcId: 'did:zid:held-expired', validUntil: '2026-01-01T00:00:00Z' })
+    expect(out.replacesExpired).toEqual({ label: 'Verified Agent Cert', vcId: 'did:zid:held-expired', validUntil: '2026-01-01T00:00:00Z' })
     expect(out.nextStep).not.toBe('tell_user_already_held')
     expect(out.notChecked.join(' ')).toMatch(/did:zid:held-expired/)
   })
@@ -337,13 +337,13 @@ describe('a replacement says so: replacing=true on the quote and the session req
     const quoteVerified = vi.fn().mockResolvedValue({ quote: { asset: 'ZTX', maxAmountRequired: '0', gasModel: 'self', paymentRequired: false } })
     await credentialPreflight(
       {
-        findHeld: vi.fn().mockResolvedValue({ label: 'Verified AI Birthcert', vcId: 'did:zid:held-valid', validUntil: '2027-01-01T00:00:00Z' }),
+        findHeld: vi.fn().mockResolvedValue({ label: 'Verified Agent Cert', vcId: 'did:zid:held-valid', validUntil: '2027-01-01T00:00:00Z' }),
         quoteVerified,
         quoteTemplate: vi.fn(),
         queryTokenBalance: vi.fn().mockResolvedValue({ token: 'ZTX', balance: '0', decimals: 6, display: '0 ZTX' }),
         caps: undefined,
       } as never,
-      { credential: VERIFIED_AI_BIRTHCERT, replacing: true },
+      { credential: VERIFIED_AGENT_CERT, replacing: true },
     )
 
     expect(quoteVerified).toHaveBeenCalledWith(expect.objectContaining({ dryRun: true, replacing: true }))
@@ -359,7 +359,7 @@ describe('a replacement says so: replacing=true on the quote and the session req
         queryTokenBalance: vi.fn().mockResolvedValue({ token: 'ZTX', balance: '0', decimals: 6, display: '0 ZTX' }),
         caps: undefined,
       } as never,
-      { credential: VERIFIED_AI_BIRTHCERT, replacing: true },
+      { credential: VERIFIED_AGENT_CERT, replacing: true },
     )
 
     expect(quoteVerified.mock.calls[0][0]).not.toHaveProperty('replacing')

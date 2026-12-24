@@ -6,40 +6,36 @@ import { describe, expect, it, vi } from 'vitest'
 import { createTools } from '../mcp-tools.js'
 import { consentIdFor } from '../orchestrator/disclosure-consent.js'
 import { ProveRefusal } from '../orchestrator/prove-refusal.js'
-import { fakeRegistry } from './helpers/fake-registry.js'
 
 const AVG = 'https://avg.test'
-const SERVICE_DID = 'did:zid:acme'
 const VERIFIED_TPL = 'tpl-verified'
-const config = { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:testnet', verifierPin: AVG, aiBirthcertVerifiedTemplateId: VERIFIED_TPL }
+const config = { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:mainnet', oid4vpBaseUrl: AVG, agentCertVerifiedTemplateId: VERIFIED_TPL }
 const vc = {
   id: 'did:zid:vc-1',
   validUntil: '2099-01-01T00:00:00Z',
   credentialSubject: {
     id: 'did:zid:h',
-    verifiedAgentCert: { agentName: 'Bot', ownerName: 'Ali', ownerVerified: 'true', evidenceProvider: 'MyDigital ID', evidenceAssuranceLevel: 'high' },
+    'verifiedAgentCert1.0.0': { agentName: 'Bot', ownerName: 'Ali', ownerVerified: 'true', evidenceProvider: 'MyDigital ID', evidenceAssuranceLevel: 'high' },
   },
 }
 const header = Buffer.from(
   JSON.stringify({ request_id: 'req-1', request_uri: `${AVG}/v1/presentation/req-1`, verification_data: { requestUri: `${AVG}/v1/presentation/req-1`, nonce: 'n1' }, nonce: 'n1' }),
   'utf8',
 ).toString('base64url')
-const query = (...claims: string[]) => ({ credentials: [{ id: VERIFIED_TPL, format: 'ldp_vc', claims: claims.map((c) => ({ path: ['verifiedAgentCert', c] })) }] })
-const PERSONAL = ['verifiedAgentCert.ownerName', 'verifiedAgentCert.evidenceAssuranceLevel']
+const query = (...claims: string[]) => ({ credentials: [{ id: VERIFIED_TPL, format: 'ldp_vc', claims: claims.map((c) => ({ path: ['verifiedAgentCert1.0.0', c] })) }] })
+const PERSONAL = ['verifiedAgentCert1.0.0.ownerName', 'verifiedAgentCert1.0.0.evidenceAssuranceLevel']
 
 function setup(claims: string[], preview: Partial<{ serviceName: string; state: string }> = { serviceName: 'Acme Shop', state: 'st-1' }) {
   const wallet = { respondToChallenge: vi.fn().mockResolvedValue({ headerValue: 'HDR', verified: true, presentationId: 'req-1' }) }
   const avgPresentation = {
-    preview: vi.fn().mockResolvedValue({ credentialQuery: query(...claims), serviceDid: SERVICE_DID, ...preview }),
+    preview: vi.fn().mockResolvedValue({ credentialQuery: query(...claims), ...preview }),
     abort: vi.fn().mockResolvedValue(true),
   }
   const deps = {
     config,
     cache: { get: vi.fn(async () => ({ templateId: VERIFIED_TPL, vc, issuedAt: '2026-01-01T00:00:00Z', validUntil: '2099-01-01T00:00:00Z' })), set: vi.fn(), list: vi.fn(async () => []) },
     makeWallet: vi.fn().mockReturnValue(wallet),
-    avgPresentationFor: vi.fn(() => avgPresentation),
-    // The service's registry card names this AVG; the consent question takes the service name from it.
-    registry: fakeRegistry({ [SERVICE_DID]: { name: preview.serviceName ?? 'Acme Shop', avgUrl: AVG } }).dep(),
+    avgPresentation,
   }
   return { deps, wallet, avgPresentation, tools: createTools(deps as never) }
 }
@@ -61,7 +57,7 @@ describe('prove_identity: owner consent', () => {
       service: 'Acme Shop',
       consentId: consentIdFor('req-1', 'Acme Shop', PERSONAL),
       personalClaims: PERSONAL,
-      sharedWithoutAsking: ['verifiedAgentCert.agentName', 'verifiedAgentCert.ownerVerified'],
+      sharedWithoutAsking: ['verifiedAgentCert1.0.0.agentName', 'verifiedAgentCert1.0.0.ownerVerified'],
     })
     expect(out.question).toMatch(/^"Acme Shop" asks to see your name and the assurance level/)
     expect(out.next).toMatch(/ownerConsent/)
@@ -79,7 +75,7 @@ describe('prove_identity: owner consent', () => {
 
   it('asks again when the yes was given for something else (another request or fewer claims)', async () => {
     const { tools, wallet } = setup(['ownerName', 'evidenceAssuranceLevel'])
-    const stale = consentIdFor('req-1', 'Acme Shop', ['verifiedAgentCert.ownerName'])
+    const stale = consentIdFor('req-1', 'Acme Shop', ['verifiedAgentCert1.0.0.ownerName'])
     const out = (await tools.prove_identity({ proofRequest: header, ownerConsent: { consentId: stale, approved: true } })) as Record<string, unknown>
     expect(out.status).toBe('OWNER_CONSENT_REQUIRED')
     expect(wallet.respondToChallenge).not.toHaveBeenCalled()
@@ -87,7 +83,7 @@ describe('prove_identity: owner consent', () => {
 
   it('DISCLOSURE_DECLINED on a no: no proof, and the request is cancelled at the gateway', async () => {
     const { tools, deps, avgPresentation } = setup(['agentName', 'ownerName'])
-    const consentId = consentIdFor('req-1', 'Acme Shop', ['verifiedAgentCert.ownerName'])
+    const consentId = consentIdFor('req-1', 'Acme Shop', ['verifiedAgentCert1.0.0.ownerName'])
     const p = tools.prove_identity({ proofRequest: header, ownerConsent: { consentId, approved: false } })
     await expect(p).rejects.toMatchObject({ code: 'DISCLOSURE_DECLINED', message: expect.stringMatching(/Acme Shop.*cancelled/s) })
     expect(avgPresentation.abort).toHaveBeenCalledWith('req-1', 'st-1')
@@ -104,15 +100,15 @@ describe('prove_identity: owner consent', () => {
 
   it('a caller\'s own revealAttribute is what is checked, so it cannot slip a personal claim past the question', async () => {
     const { tools, wallet } = setup(['agentName'])
-    const out = (await tools.prove_identity({ proofRequest: header, revealAttribute: ['verifiedAgentCert.ownerName'] })) as Record<string, unknown>
+    const out = (await tools.prove_identity({ proofRequest: header, revealAttribute: ['verifiedAgentCert1.0.0.ownerName'] })) as Record<string, unknown>
     expect(out.status).toBe('OWNER_CONSENT_REQUIRED')
     expect(wallet.respondToChallenge).not.toHaveBeenCalled()
   })
 
-  it('names the service as its registry card does, even when the gateway sends no name', async () => {
+  it('names an unnamed service plainly', async () => {
     const { tools } = setup(['ownerName'], { state: 'st-1' })
     const out = (await tools.prove_identity({ proofRequest: header })) as Record<string, unknown>
-    expect(out.service).toBe('Acme Shop')
+    expect(out.service).toBe('An unnamed service')
   })
 
   it('PROOF_REQUEST_EXPIRED from the gateway read stops before any proof', async () => {
@@ -125,19 +121,20 @@ describe('prove_identity: owner consent', () => {
   it('PROOF_REQUEST_EXPIRED when the request runs out while the owner was deciding (410 on submit)', async () => {
     const { tools, wallet } = setup(['ownerName'])
     wallet.respondToChallenge.mockRejectedValue(Object.assign(new Error('OID4VP backend returned 410: {"code":"PROOF_REQUEST_EXPIRED"}'), { code: 'SUBMIT_FAILED' }))
-    const consentId = consentIdFor('req-1', 'Acme Shop', ['verifiedAgentCert.ownerName'])
+    const consentId = consentIdFor('req-1', 'Acme Shop', ['verifiedAgentCert1.0.0.ownerName'])
     expect(await codeOf(tools.prove_identity({ proofRequest: header, ownerConsent: { consentId, approved: true } }))).toBe('PROOF_REQUEST_EXPIRED')
   })
 
-  it('CREDENTIAL_NOT_HELD before the gateway is read, when no Verified credential is held', async () => {
+  it('reads the gateway first, then CREDENTIAL_NOT_HELD with nothing built, when no Verified credential is held', async () => {
     const { deps, avgPresentation } = setup(['ownerName'])
     deps.cache.get.mockResolvedValue(null as never)
     expect(await codeOf(createTools(deps as never).prove_identity({ proofRequest: header }))).toBe('CREDENTIAL_NOT_HELD')
-    expect(avgPresentation.preview).not.toHaveBeenCalled()
+    expect(avgPresentation.preview).toHaveBeenCalledWith('req-1')
+    expect(deps.makeWallet).not.toHaveBeenCalled()
   })
   it('asks about every claim under a parent path the caller names, not about the container', async () => {
     const { tools, wallet } = setup(['agentName'])
-    const out = (await tools.prove_identity({ proofRequest: header, revealAttribute: ['verifiedAgentCert'] })) as Record<string, unknown>
+    const out = (await tools.prove_identity({ proofRequest: header, revealAttribute: ['verifiedAgentCert1.0.0'] })) as Record<string, unknown>
     expect(out.status).toBe('OWNER_CONSENT_REQUIRED')
     expect(out.personalClaims).toEqual(expect.arrayContaining(PERSONAL))
     expect(out.question).toMatch(/your name/)
@@ -147,12 +144,12 @@ describe('prove_identity: owner consent', () => {
   it('builds the proof with the reveal list read before asking, not one the x401 client derives later', async () => {
     const { tools, deps } = setup(['agentName', 'ownerVerified'])
     await tools.prove_identity({ proofRequest: header })
-    expect(deps.makeWallet).toHaveBeenCalledWith(expect.objectContaining({ revealAttribute: ['verifiedAgentCert.agentName', 'verifiedAgentCert.ownerVerified'] }), AVG)
+    expect(deps.makeWallet).toHaveBeenCalledWith(expect.objectContaining({ revealAttribute: ['verifiedAgentCert1.0.0.agentName', 'verifiedAgentCert1.0.0.ownerVerified'] }))
   })
 
   it('refuses rather than skipping the question when no verifier client is wired', async () => {
     const { deps } = setup(['agentName'])
-    const tools = createTools({ ...deps, avgPresentationFor: undefined } as never)
+    const tools = createTools({ ...deps, avgPresentation: undefined } as never)
     await expect(tools.prove_identity({ proofRequest: header })).rejects.toThrow(/cannot ask the owner first.*Nothing was presented/)
     expect(deps.makeWallet).not.toHaveBeenCalled()
   })

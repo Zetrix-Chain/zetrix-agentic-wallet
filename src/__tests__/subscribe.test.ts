@@ -126,14 +126,14 @@ describe('subscribeAndIssue', () => {
     expect(mbi.applyChallenge).toHaveBeenCalledWith(expect.objectContaining({ data: expectedData }))
   })
 
-  it('does NOT auto-fill agentDid when the template\'s declared schema does not include it (the AI Birthcert bug)', async () => {
+  it('does NOT auto-fill agentDid when the template\'s declared schema does not include it (the Agent Cert bug)', async () => {
     const mbi = {
       applyChallenge: vi.fn().mockResolvedValue({ x402Version: 2, accepts: [accept], paymentId: 'pid-1' }),
       applySettle: vi.fn().mockResolvedValue({ vcId: 'did:zid:vc', verifiableCredential: { id: 'vc' } }),
     }
     const sign = vi.fn().mockResolvedValue({ signBlob: 'sig', publicKey: 'pk' })
     const pay = vi.fn().mockResolvedValue('X-PAYMENT-B64')
-    // AI Birthcert-shaped template: declares ownerName/purpose, NOT agentDid.
+    // Agent Cert-shaped template: declares ownerName/purpose, NOT agentDid.
     const resolveTemplateFields = vi.fn().mockResolvedValue({ required: ['ownerName', 'purpose'], allKeys: ['ownerName', 'purpose'] })
 
     await subscribeConfirmed(
@@ -357,7 +357,7 @@ describe('subscribeAndIssue', () => {
   })
 
   // R1-M01: credentialPreflight reads a missing gasModel as self-pay, so a sponsored template
-  // credential must say so explicitly on the dryRun quote — mirroring the Verified Birthcert path.
+  // credential must say so explicitly on the dryRun quote — mirroring the Verified Agent Cert path.
   it('dryRun reports gasModel: sponsored when MBI quotes an actionable facilitator-sponsored option', async () => {
     const sponsoredAccept = {
       payTo: 'ZTXissuer',
@@ -1214,7 +1214,7 @@ describe('subscribeAndIssue — indeterminate settle recovery', () => {
 describe('subscribeAndIssue — stale cached attributes', () => {
   const cachedWith = (attrs: Record<string, unknown>) => ({
     templateId: 'did:zid:t-1',
-    vc: { credentialSubject: { id: holderDid, aiBirthcert: attrs } },
+    vc: { credentialSubject: { id: holderDid, 'basicAgentCert1.0.0': attrs } },
     vcId: 'did:zid:vc-cached',
     txHash: '0xold', paidAsset: 'JMYR', amountPaid: '1000000',
     issuedAt: '2026-07-01T00:00:00Z', validUntil: '2099-01-01T00:00:00Z',
@@ -1481,7 +1481,7 @@ describe('subscribeAndIssue — VC pass image (extraData.vcPassBase64 from /v1/v
   })
 })
 
-// a Basic AI Birthcert asked for under a new username came back as issued: true with the cached
+// Found in QA: a Basic Agent Cert asked for under a new username came back as issued: true with the cached
 // one, username PMRBot, so the agent told the user a new credential had been issued under the name they gave.
 describe('a cache hit is reported as already held, not as issued', () => {
   const held = {

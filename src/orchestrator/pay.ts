@@ -12,6 +12,8 @@ import { PaymentReadinessError, type PaymentShortfall } from '../payment-readine
 import { describePolicyRefusal, policyRefusalFlags, toPaymentPolicyError } from '../policy-refusal.js'
 import type { PayRequirement } from '../clients/mbi-client.js'
 import { formatHumanAmount, type TokenInfo } from '../clients/token-info-client.js'
+import { ProveRefusal } from './prove-refusal.js'
+import { createGuardedFetch, isDestinationRefusal, isRedirect, type LookupAll } from '../fetch-guard.js'
 
 export interface PayRequest {
   url: string
@@ -39,14 +41,26 @@ export interface PayResult {
    * again shortly is right.
    */
   policyCheckUnavailable?: true
-  /** Set with `policyDenied` / `policyCheckUnavailable`: what happened and what to do, in words. */
+  /**
+   * Set with `policyDenied` / `policyCheckUnavailable`, or after a payment whose answer was a redirect that was not followed
+   * (see PayOptions): what happened and what to do, in words.
+   */
   reason?: string
 }
 
-export type PayFetch = (req: PayRequest) => Promise<PayResult>
+export interface PayOptions {
+  /**
+   * The URL was checked against a Registry service's verified endpoints, so a redirect must not take the request (or the
+   * payment) to an address that was not checked. A redirect on the first request is refused before anything is paid; one on
+   * the paid retry is not followed and is reported with the payment.
+   */
+  noRedirects?: boolean
+}
 
-export function payAndFetch(payer: PayFetch, req: PayRequest): Promise<PayResult> {
-  return payer(req)
+export type PayFetch = (req: PayRequest, opts?: PayOptions) => Promise<PayResult>
+
+export function payAndFetch(payer: PayFetch, req: PayRequest, opts?: PayOptions): Promise<PayResult> {
+  return opts ? payer(req, opts) : payer(req)
 }
 
 export interface PayerDeps {
@@ -59,9 +73,14 @@ export interface PayerDeps {
   resolveAsset: (asset: string) => Promise<TokenInfo>
   fetchFn: typeof fetch
   /**
+   * Resolves a host name to every address it has (`dns.promises.lookup(name, { all: true })`). Every request and redirect
+   * hop is checked against it before it is sent, so the URL cannot lead to this machine or a private address.
+   */
+  lookup: LookupAll
+  /**
    * Returns a reason to refuse this URL outright, or undefined. Used to keep `pay_and_fetch` from paying the policy-write
    * service, whose fee is only to be paid through `write_policy` after a person has confirmed. Best effort: a URL
-   * the prefix check does not recognise is not refused, so this is never the only guard.
+   * the prefix check does not recognise is not refused. The destination check (fetch-guard.ts) runs after it either way.
    */
   refuseUrl?: (url: string) => string | undefined
 }
@@ -87,13 +106,26 @@ export function policyWriteUrlRefusal(policyWriteUrl: string | undefined): (url:
  * which is the last step before the X-PAYMENT header exists, so the wallet sent one unpaid request and paid nothing
  * — and which of the two kinds it is (a decision, or a check that could not complete) decides whether trying again
  * can help. Every other failure still throws, as before.
+ *
+ * Every request, and every redirect hop, goes through the destination check (fetch-guard.ts): https only, and never this
+ * machine or a private address. A refusal before the payment throws DESTINATION_NOT_ALLOWED with nothing fetched or
+ * paid; one on a redirect after the payment was sent is reported with the payment, like a redirect under noRedirects.
  */
 export function createPayer(deps: PayerDeps): PayFetch {
-  return async (req) => {
+  const guardedFetch = createGuardedFetch({ fetchFn: deps.fetchFn, lookup: deps.lookup })
+  return async (req, opts) => {
     const refusal = deps.refuseUrl?.(req.url)
     if (refusal) throw new Error(refusal)
+    const followRedirects = !opts?.noRedirects
     const init: RequestInit = { method: req.method ?? 'GET', headers: req.headers, body: req.body }
-    const res = await deps.fetchFn(req.url, init)
+    const res = await guardedFetch(req.url, init, { followRedirects })
+    if (opts?.noRedirects && isRedirect(res)) {
+      throw new ProveRefusal(
+        'ENDPOINT_NOT_VERIFIED',
+        'The verified URL answered with a redirect to another address, and the wallet does not follow redirects for a Registry service. Do not call the other address. Nothing was paid.',
+        'stop',
+      )
+    }
     if (res.status !== 402) {
       return { status: res.status, body: await res.text(), paymentMade: false, amountPaid: '', amountPaidHuman: '', asset: '' }
     }
@@ -117,15 +149,38 @@ export function createPayer(deps: PayerDeps): PayFetch {
       }
       throw err
     }
-    const retry = await deps.fetchFn(req.url, { ...init, headers: { ...(req.headers ?? {}), 'x-payment': xPayment } })
+    let retry: Response | undefined
+    let redirectRefusal: string | undefined
+    try {
+      retry = await guardedFetch(req.url, { ...init, headers: { ...(req.headers ?? {}), 'x-payment': xPayment } }, { followRedirects })
+    } catch (err) {
+      // Refused before the paid request went out (the name now resolves somewhere else): the signed payment never left the
+      // wallet, so this is the same refusal as on the first request. Refused at a redirect AFTER the paid request was sent:
+      // the server has the payment, so report it with the payment rather than throwing it away.
+      if (!isDestinationRefusal(err)) throw err
+      if (err.requestsSent === 0) {
+        throw new ProveRefusal('DESTINATION_NOT_ALLOWED', `${err.why} The paid request was not sent, so nothing was paid.`, 'stop')
+      }
+      redirectRefusal = err.why
+    }
     // Report the real token symbol (resolved from the ZTP20 contract's contractInfo),
     // not the raw contract address the 402 challenge carries in `asset`.
     const info = await deps.resolveAsset(String(accept.asset ?? ''))
     const amountPaid = String(accept.maxAmountRequired ?? '')
-    return {
-      status: retry.status, body: await retry.text(), paymentMade: true,
-      amountPaid, amountPaidHuman: humanAmountPaid(amountPaid, info), asset: info.symbol,
+    const paid = { paymentMade: true, amountPaid, amountPaidHuman: humanAmountPaid(amountPaid, info), asset: info.symbol }
+    if (retry === undefined) {
+      return {
+        status: 0, body: '', ...paid,
+        reason: `The payment was sent to the URL, which then redirected. ${redirectRefusal} The wallet did not call that address: do not call it, and tell the owner.`,
+      }
     }
+    if (opts?.noRedirects && isRedirect(retry)) {
+      return {
+        status: retry.status, body: '', ...paid,
+        reason: 'The payment was sent to the verified URL, which then answered with a redirect to another address. The wallet did not follow it: do not call the other address, and tell the owner.',
+      }
+    }
+    return { status: retry.status, body: await retry.text(), ...paid }
   }
 }
 

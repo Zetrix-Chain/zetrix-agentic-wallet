@@ -8,7 +8,7 @@
  *  - 1000034 — the check could not be completed, so Wallet BE failed closed. TRANSIENT: trying again shortly is right.
  *
  * The check is on the signature, so it applies to EVERY transaction this wallet has signed — `transfer_token`
- * and the four x402 paths: `pay_and_fetch`, `subscribe_and_issue`, the Verified AI Birthcert
+ * and the four x402 paths: `pay_and_fetch`, `subscribe_and_issue`, the Verified Agent Cert
  * session fee and `write_policy`'s fee. A non-transaction blob (the x401 nonce, a VP, a login message) is not
  * checked, so those never produce either code.
  *

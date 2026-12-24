@@ -61,6 +61,7 @@ import {
   type PayRequirement,
 } from '../clients/mbi-client.js'
 import { isSponsored } from '../accept-selection.js'
+import { isLegacyAiBirthcert } from '../agent-cert-templates.js'
 import { zetrixHexStringToBytes } from '../zetrix-hex.js'
 import { type VcCacheStore, isVcValid, extractValidUntil, extractAttributeKeys } from '../clients/vc-cache.js'
 import type { TemplateFields } from '../clients/template-info-client.js'
@@ -93,7 +94,7 @@ export interface SubscribeDeps {
   /** Renders a raw amount in whole tokens with its symbol, for the price an unconfirmed paid issuance asks about. */
   formatAssetAmount?: (asset: string, raw: string) => Promise<string>
   /**
-   * What the credential is, in words, for the price question: "Basic AI Birthcert (self-declared, not
+   * What the credential is, in words, for the price question: "Basic Agent Cert (self-declared, not
    * identity-verified)". A yes to "this credential" could be a yes to the wrong kind. Absent: "this credential".
    */
   credentialLabel?: string
@@ -115,7 +116,7 @@ export interface SubscribeDeps {
    * validation backstop). The `agentDid` auto-fill above, however, is fail-CLOSED on this same
    * `null`: MBI rejects unknown attribute keys (but only after payment settles), so auto-filling
    * `agentDid` on an unconfirmed guess would burn funds on a guaranteed failure for any template
-   * that doesn't declare it — confirmed live against the AI Birthcert template. See
+   * that doesn't declare it — confirmed live against the legacy Agent Cert template. See
    * template-info-client.ts.
    */
   resolveTemplateFields?: (templateId: string) => Promise<TemplateFields | null>
@@ -141,7 +142,7 @@ export interface SubscribeDeps {
    * `passImagesDir` and `mbi.downloadVcs` must be wired for this to run; when any is missing the
    * step is skipped silently — the VC issuance itself never depends on it. See mbi-client.ts's
    * `downloadVcs` docstring: this download is one-shot per vcId, so `quarantine` guards against a
-   * retry burning it (mirrors verify-ai-birthcert.ts's use of the same store).
+   * retry burning it (mirrors verify-agent-cert.ts's use of the same store).
    */
   signRequest?: MbiRequestSigner
   address?: string
@@ -170,7 +171,7 @@ export interface SubscribeOpts {
    * Exact `vcId` of a cached VC, still valid or expired, that the holder wants replaced. Required,
    * together with `forceReissue: true`, to actually pay and reissue over a cached VC —
    * the same "must echo the id you were shown" pattern as
-   * `request_ai_birthcert_verification`'s field of the same name, so a caller cannot decide to
+   * `request_agent_cert_verification`'s field of the same name, so a caller cannot decide to
    * replace a credential without the holder having actually seen it first. Ignored (and
    * unnecessary) when nothing is cached, or when `forceReissue` is not set.
    */
@@ -573,8 +574,11 @@ async function subscribeAndIssueInner(deps: SubscribeDeps, opts: SubscribeOpts):
   // cached) — NOT by forceReissue, which now merely EXPRESSES intent to replace a valid VC rather
   // than immediately acting on it (see below): a caller must still be shown what it would replace.
   if (deps.cache && !opts.dryRun) {
-    const cached = await deps.cache.get(opts.templateId)
-    // An EXPIRED held credential is not reissued over silently either: the new one replaces it, so the
+    // A legacy AI Birthcert can sit under the current template's entry; it is retired, so it is not held: not reused, not
+    // offered for replacement, and a new Agent Cert is issued over it, as credential_preflight already says.
+    const held = await deps.cache.get(opts.templateId)
+    const cached = held && !isLegacyAiBirthcert(held.vc) ? held : null
+    // An EXPIRED held credential is not reissued over silently either (PRD v1.3.2 BR-13): the new one replaces it, so the
     // owner is asked first, naming it, with the same forceReissue + exact-id confirmation a still-valid one needs. One with
     // no id at all cannot be named or confirmed; it is dead and is reissued as before.
     if (cached && !isVcValid(cached)) {
@@ -652,7 +656,7 @@ async function subscribeAndIssueInner(deps: SubscribeDeps, opts: SubscribeOpts):
         }
 
         // Only proceed to pay a second time once confirmReplaceExistingVc echoes back this EXACT
-        // id — the same "must have been shown the id" pattern request_ai_birthcert_verification uses.
+        // id — the same "must have been shown the id" pattern request_agent_cert_verification uses.
         if (opts.confirmReplaceExistingVc !== confirmableVcId) {
           return {
             issued: false,
@@ -707,7 +711,7 @@ async function subscribeAndIssueInner(deps: SubscribeDeps, opts: SubscribeOpts):
   // holderDid, so auto-fill it rather than making the caller guess. But MBI rejects unknown
   // attribute keys (only in applySettle, i.e. after payment), so auto-filling agentDid for a
   // template that doesn't declare it would burn funds on a guaranteed failure — confirmed live
-  // against the AI Birthcert template, whose schema has no agentDid at all. So: auto-fill ONLY
+  // against the legacy Agent Cert template, whose schema has no agentDid at all. So: auto-fill ONLY
   // when the lookup positively confirms `agentDid` is a declared key. A failed/unavailable lookup
   // (`fields === null`) does NOT default to auto-filling — unlike the required-fields guard below,
   // this specific check is fail-CLOSED, since guessing wrong here is exactly the bug being fixed.

@@ -1,5 +1,5 @@
 /**
- * The note every AI Birthcert preflight result carries.
+ * The note every Agent Cert preflight result carries.
  *
  * "Get me AI Birth VC" does not say Basic or Verified, and nothing in the wallet reads the request: the agent chooses by
  * the tool and the credential it names first. It chose differently in different chats, and never asked the user. The
@@ -11,16 +11,16 @@
  * SSIVC's own uniqueness check may run before the fee is deducted.
  */
 
-export type AiBirthcertKind = 'basic' | 'verified'
+export type AgentCertKind = 'basic' | 'verified'
 
-export function aiBirthcertChoice(kind: AiBirthcertKind, opts: { unavailable?: boolean } = {}): string {
+export function agentCertChoice(kind: AgentCertKind, opts: { unavailable?: boolean } = {}): string {
   const note =
-    'AI Birthcert comes in two kinds. BASIC: self-declared by the agent, with no check of the owner\'s identity; it is quick, shows only the agent\'s username, and does not mean the owner was verified. ' +
-    'VERIFIED: the owner\'s identity is confirmed through MyDigital ID; the owner completes a check in the MyDigital ID app (not the MyID wallet, which is only for a verification QR), and the agent name must be unique. ' +
+    'Agent Cert comes in two kinds. BASIC: self-declared by the agent, with no check of the owner\'s identity; it is quick, shows only the agent\'s username, and does not mean the owner was verified. ' +
+    'VERIFIED: the owner\'s identity is checked; the owner opens a link and picks there how to be checked, with MyDigital ID or Onfido (not the MyID wallet, which is only for a verification QR), and the agent name must be unique. ' +
     'Whether a fee applies, and how much, comes from the check for that kind and not from this note. When the check says one does, it is paid up front, the name is only checked after payment (so a name that turns out to be taken is refused late, and whether the fee was spent cannot be confirmed). When the check says no payment is needed, nothing is paid. ' +
     'Each kind has its own price, read from the check for that kind: never assume either kind is free or paid, and never assume Basic is free. ' +
     `This result is for the ${kind === 'basic' ? 'BASIC' : 'VERIFIED'} one. ` +
-    'If the user has not said which kind they want (they did not say "verified" or "basic", and did not mention MyDigital ID or owner verification), do not start either: ' +
+    'If the user has not said which kind they want (they did not say "verified" or "basic", and did not mention MyDigital ID, Onfido or owner verification), do not start either: ' +
     'run this check for both kinds (it is free) to see what the wallet already holds, tell the user the difference in plain words, offer only the kind or kinds they do not already hold, and ask which they prefer. ' +
     'If they want both, issue them one after the other, Basic first, and finish and show the first before starting the second; ' +
     'each has its own price and needs its own yes, so "both" is not a yes to either payment. ' +

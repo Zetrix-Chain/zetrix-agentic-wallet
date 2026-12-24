@@ -12,7 +12,7 @@
 import { dcqlToRevealAttributes, flattenLeafPaths, orderRevealPaths } from '../clients/mbi-vp-adapter.js'
 import { AGENT_CERT_TEMPLATES, claimsUnder } from '../agent-cert-templates.js'
 import { defaultRevealFor, type VerifiableCredentialKind } from '../default-reveal.js'
-import { isVerifiedBirthcert } from './present-credential.js'
+import { isVerifiedAgentCert } from './present-credential.js'
 import { ProveRefusal } from './prove-refusal.js'
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -21,13 +21,13 @@ const leavesOf = (vc: unknown): string[] => flattenLeafPaths(isRecord(vc) ? vc.c
 
 /** Which credential this is, read from its claim root; undefined for any credential the wallet has no default claims for. */
 export function presentedCredentialKind(vc: unknown): VerifiableCredentialKind | undefined {
-  if (isVerifiedBirthcert(vc)) return 'verified'
+  if (isVerifiedAgentCert(vc)) return 'verified'
   return AGENT_CERT_TEMPLATES.some((t) => t.kind === 'basic' && claimsUnder(t, vc) !== undefined) ? 'basic' : undefined
 }
 
 /**
  * The default claims of `vc` that it actually holds, ordered as the credential signed them (the order MBI needs). The set
- * follows the credential's own claim root (Agent Cert, or the legacy AI Birthcert), not the network. Undefined when the kind
+ * follows the credential's own claim root, not the network. Undefined when the kind
  * is unknown or the credential holds none of its default claims. `network` is kept for callers; it no longer decides the set.
  */
 export function defaultClaimsFor(vc: unknown, _network?: string): string[] | undefined {

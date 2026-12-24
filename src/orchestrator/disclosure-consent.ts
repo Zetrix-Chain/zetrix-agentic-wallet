@@ -12,19 +12,18 @@
  * The owner's ID number is never shared without its ID type: a reveal list that holds the ID number gets
  * the type beside it, and a credential with no ID type is refused rather than presented with the number alone. The owner is asked
  * about the two as one item. create_verification_qr applies the same rule to the attributes it is asked to reveal.
- *
- * A legacy Verified AI Birthcert (issued on mainnet before Agent Cert) carries no ID type, so a request for its ID number is refused.
  */
 import { createHash } from 'node:crypto'
 import { dcqlToRevealAttributes, flattenLeafPaths, orderRevealPaths, resolveRevealPath } from '../clients/mbi-vp-adapter.js'
 import { AGENT_CERT_TEMPLATES, defaultRevealPaths } from '../agent-cert-templates.js'
 import { ProveRefusal } from './prove-refusal.js'
+import type { PairIdType } from '../clients/identity-pair-store.js'
 
-/** The default claims, shared without asking, for the Verified and the Basic credential, Agent Cert or legacy AI Birthcert. */
+/** The default claims (PRD BR-04), shared without asking, for the Verified and the Basic Agent Cert. */
 const SHARED_WITHOUT_ASKING: ReadonlySet<string> = new Set(AGENT_CERT_TEMPLATES.flatMap(defaultRevealPaths))
 
 /**
- * How each claim is named to the owner: every claim of the Verified Agent Cert and of the legacy Verified AI Birthcert (mainnet).
+ * How each claim is named to the owner: every claim of the Verified Agent Cert templates.
  * A claim not listed is shown by its own name, so it is never hidden.
  */
 const CLAIM_WORDS: Record<string, string> = {
@@ -40,6 +39,8 @@ const CLAIM_WORDS: Record<string, string> = {
   ownerPhoneNumber: 'your phone number',
   dob: 'your date of birth',
   dateOfBirth: 'your date of birth',
+  documentNumber: 'your ID document number',
+  issuingCountry: 'the country that issued your ID document',
   countryOfOrigin: 'your country of origin',
   ownerReference: "your agent's wallet ID",
   evidenceProvider: 'who verified your identity',
@@ -65,11 +66,11 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
  * list to the wallet itself, so what is built is what the owner was asked about.
  */
 export function revealSetFor(opts: RevealOpts): string[] {
-  return withOwnerIdType(opts.revealAttribute ?? dcqlToRevealAttributes(opts.credentialQuery, opts.vc), opts.vc, opts.network)
+  return withOwnerIdType(opts.revealAttribute ?? dcqlToRevealAttributes(opts.credentialQuery, opts.vc), opts.vc)
 }
 
-/** What a reveal list is built from. `network` (config.network) only picks the wording of an OWNER_ID_TYPE_MISSING refusal. */
-export type RevealOpts = { credentialQuery: unknown; vc: unknown; revealAttribute?: string[]; network?: string }
+/** What a reveal list is built from. */
+export type RevealOpts = { credentialQuery: unknown; vc: unknown; revealAttribute?: string[] }
 
 const leafOf = (path: string): string => path.split('.').pop() ?? path
 
@@ -80,16 +81,9 @@ const leavesOf = (vc: unknown): string[] => flattenLeafPaths(isRecord(vc) ? vc.c
 const coveredBy = (named: readonly string[], leaves: readonly string[]): string[] =>
   named.length === 0 ? [...leaves] : leaves.filter((leaf) => named.some((path) => leaf === path || leaf.startsWith(`${path}.`)))
 
-/** Why an ID number without its type was refused, in words that fit the network: on mainnet the credential is likely a legacy AI Birthcert. */
-function ownerIdTypeMissing(network: string | undefined): ProveRefusal {
-  const lead =
-    "The owner's ID number was asked for, but this credential holds no ID type (ownerIdType), and the ID number is never shared without its type. " +
-    'Nothing was presented. Tell the service OWNER_ID_TYPE_MISSING; '
-  const tail = network?.includes('mainnet')
-    ? 'a Verified AI Birthcert issued on mainnet before Agent Cert carries no ID type, so its ID number is not shared. Ask again without the ID number.'
-    : 'the owner needs a Verified Agent Cert issued with the ID type.'
-  return new ProveRefusal('OWNER_ID_TYPE_MISSING', lead + tail)
-}
+const OWNER_ID_TYPE_MISSING =
+  "The owner's ID number was asked for, but this credential holds no ID type (ownerIdType), and the ID number is never shared without its type. " +
+  'Nothing was presented. Tell the service OWNER_ID_TYPE_MISSING; the owner needs a Verified Agent Cert issued with the ID type.'
 
 /**
  * The reveal list with the ID type beside every ID number it reveals. Each path is first read as the credential claim it names
@@ -98,14 +92,14 @@ function ownerIdTypeMissing(network: string | undefined): ProveRefusal {
  * added or resolved, the list is ordered as the credential signed its claims (the order MBI needs). An empty list (every claim)
  * stays empty. Throws OWNER_ID_TYPE_MISSING when the credential holds an ID number that would be revealed but no ID type beside it.
  */
-export function withOwnerIdType(named: string[], vc: unknown, network?: string): string[] {
+export function withOwnerIdType(named: string[], vc: unknown): string[] {
   const leaves = leavesOf(vc)
   const resolved = named.map((path) => resolveRevealPath(path, vc))
   const covered = coveredBy(resolved, leaves)
   const missing: string[] = []
   for (const idPath of covered.filter((leaf) => leafOf(leaf) === OWNER_ID)) {
     const typePath = `${idPath}Type`
-    if (!leaves.includes(typePath)) throw ownerIdTypeMissing(network)
+    if (!leaves.includes(typePath)) throw new ProveRefusal('OWNER_ID_TYPE_MISSING', OWNER_ID_TYPE_MISSING)
     if (!covered.includes(typePath)) missing.push(typePath)
   }
   const changed = missing.length > 0 || resolved.some((path, i) => path !== named[i])
@@ -166,8 +160,18 @@ function consentItems(claims: readonly string[]): string[] {
 }
 
 /** The question the agent puts to the owner, word for word. */
-export function consentQuestion(serviceName: string, claims: readonly string[]): string {
+export function consentQuestion(serviceName: string, claims: readonly string[], document?: PairIdType): string {
+  return `"${displayServiceName(serviceName)}" asks to see ${consentList(claims, document)}. Do you want to share this? (yes or no)`
+}
+
+const DOCUMENT_NAMES: Record<PairIdType, string> = { NATIONAL_ID: 'National ID', PASSPORT: 'Passport' }
+
+/**
+ * The claims in the owner's words, as one list ("your name, ... and the type of your ID"), followed by the document they are
+ * taken from when it is known (", from your Passport"): an owner who holds both must know which one is shown.
+ */
+export function consentList(claims: readonly string[], document?: PairIdType): string {
   const words = consentItems(claims)
   const list = words.length <= 1 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`
-  return `"${displayServiceName(serviceName)}" asks to see ${list}. Do you want to share this? (yes or no)`
+  return document ? `${list}, from your ${DOCUMENT_NAMES[document]}` : list
 }

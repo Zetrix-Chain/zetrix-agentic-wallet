@@ -20,6 +20,7 @@ const KEY_TO_ENV: Record<string, string> = {
   network: 'ZETRIX_NETWORK',
   zetrixAddress: 'ZETRIX_ADDRESS',
   holderDid: 'HOLDER_DID',
+  ownerDid: 'OWNER_DID',
   maxPaymentAmount: 'MAX_PAYMENT_AMOUNT',
   stateDir: 'ZETRIX_WALLET_STATE_DIR',
   walletBeUrl: 'WALLET_BE_URL',

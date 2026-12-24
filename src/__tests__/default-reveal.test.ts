@@ -2,39 +2,19 @@ import { describe, it, expect } from 'vitest'
 import { AGENT_CERT_TEMPLATES, defaultRevealPaths } from '../agent-cert-templates'
 import { defaultRevealFor } from '../default-reveal'
 
-const legacyVerified = { credentialSubject: { verifiedAiBirthcert: { agentName: 'a' } } }
-const legacyBasic = { credentialSubject: { aiBirthcert: { agentUsername: 'u' } } }
-const agentCertVerified = { credentialSubject: { verifiedAgentCert: { agentName: 'a' } } }
+const agentCertVerified = { credentialSubject: { '(azw)VerifiedAgentCert': { agentName: 'a' } } }
 
 describe('the standard set create_verification_qr reveals', () => {
-  // the set follows the credential's claim root, not the network (mainnet Agent Cert mirrors testnet's).
+  // the set follows the credential's claim root, not the network (dotted mainnet roots: dotted-claim-root.test.ts).
   describe('for an Agent Cert credential, on either network', () => {
     it('is agentName, evidenceProvider and ownerVerified for the Verified Agent Cert', () => {
-      const expected = ['verifiedAgentCert.agentName', 'verifiedAgentCert.evidenceProvider', 'verifiedAgentCert.ownerVerified']
+      const expected = ['(azw)VerifiedAgentCert.agentName', '(azw)VerifiedAgentCert.evidenceProvider', '(azw)VerifiedAgentCert.ownerVerified']
       expect(defaultRevealFor('verified', agentCertVerified)).toEqual(expected)
       expect(defaultRevealFor('verified')).toEqual(expected)
     })
 
     it('is the agent name alone for the Basic Agent Cert', () => {
-      expect(defaultRevealFor('basic')).toEqual(['basicAgentCert.agentName'])
-    })
-  })
-
-  describe('for a legacy AI Birthcert credential (its own root)', () => {
-    it('is agentName, evidenceProvider and ownerVerified for the Verified AI Birthcert', () => {
-      expect(defaultRevealFor('verified', legacyVerified)).toEqual([
-        'verifiedAiBirthcert.agentName',
-        'verifiedAiBirthcert.evidenceProvider',
-        'verifiedAiBirthcert.ownerVerified',
-      ])
-    })
-
-    it('is the agent username alone for the Basic AI Birthcert', () => {
-      expect(defaultRevealFor('basic', legacyBasic)).toEqual(['aiBirthcert.agentUsername'])
-    })
-
-    it('reads the root of the kind asked for: a legacy Basic root does not make a Verified set legacy', () => {
-      expect(defaultRevealFor('verified', legacyBasic)).toEqual(defaultRevealFor('verified'))
+      expect(defaultRevealFor('basic')).toEqual(['(azw)BasicAgentCert.agentName'])
     })
   })
 
@@ -49,10 +29,10 @@ describe('the standard set create_verification_qr reveals', () => {
   )
 
   it('hands out a copy, so a caller cannot change the standard set', () => {
-    for (const vc of [undefined, legacyVerified, legacyBasic]) {
+    for (const vc of [undefined, agentCertVerified]) {
       const copy = defaultRevealFor('verified', vc)
-      copy.push('verifiedAgentCert.dob')
-      expect(defaultRevealFor('verified', vc)).not.toContain('verifiedAgentCert.dob')
+      copy.push('(azw)VerifiedAgentCert.ownerDid')
+      expect(defaultRevealFor('verified', vc)).not.toContain('(azw)VerifiedAgentCert.ownerDid')
       const basic = defaultRevealFor('basic', vc)
       basic.push('x.dob')
       expect(defaultRevealFor('basic', vc)).not.toContain('x.dob')

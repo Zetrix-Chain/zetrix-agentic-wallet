@@ -1,5 +1,5 @@
 /**
- * Named-template alias registry — resolves a caller-friendly name (e.g. "AI Birthcert") to the
+ * Named-template alias registry — resolves a caller-friendly name (e.g. "Agent Cert") to the
  * real per-network did:zid:... credential-definition id, so subscribe_and_issue's caller doesn't
  * need to already know or discover the raw id for well-known templates.
  *
@@ -45,16 +45,16 @@ const CREDENTIAL_WORDS = ['agentcert', 'birthcert']
 
 const TEMPLATE_ALIASES: TemplateAliasEntry[] = [
   {
-    // Basic Agent Cert 1.0.0 (testnet, AZW Phase 1). Holds only agentName (mandatory) and agentPurpose: no id to
-    // derive, no dob or countryOfOrigin to check.
+    // (AZW) Basic Agent Cert 2.0.0 (testnet). Holds only agentName (mandatory): no id to derive, no dob or
+    // countryOfOrigin to check.
     match: CREDENTIAL_WORDS,
     network: 'testnet',
     templateId: TESTNET_AGENT_CERT_BASIC_TEMPLATE_ID,
-    passDesignId: 'did:zid:7e13e2179f1d337f4d09aa3d680a45bba077f7304fa28c163a0026098309dbdd',
+    passDesignId: 'did:zid:c710e55bc93bbf444a2ac7ee9932994ab5d6a5e03599390b4c8f6cbce22b5fc9',
   },
   {
-    // Basic Agent Cert 1.0.0 (mainnet), the same schema as testnet's (see agent-cert-templates.ts). The AI Birthcert
-    // 2.0.0 it replaces (did:zid:19091d19…) is no longer issued; held copies stay accepted.
+    // Basic Agent Cert 1.0.0 (mainnet): agentName (mandatory) and agentPurpose (see agent-cert-templates.ts). The AI Birthcert
+    // 2.0.0 it replaces (did:zid:19091d19…) is no longer issued or accepted.
     match: CREDENTIAL_WORDS,
     network: 'mainnet',
     templateId: MAINNET_AGENT_CERT_BASIC_TEMPLATE_ID,
@@ -86,7 +86,7 @@ const NEGATED_IN_WORD = /(un|non|not|self)verif/
 
 function saysVerified(word: string): boolean {
   if (NEGATED_IN_WORD.test(word)) return false
-  return (word.includes('verif') && !word.includes('verifiable')) || word.includes('mydigital') || word === 'myid'
+  return (word.includes('verif') && !word.includes('verifiable')) || word.includes('mydigital') || word.includes('onfido') || word === 'myid'
 }
 
 /** A word that says Basic: self-declared, or not verified. */
@@ -111,14 +111,14 @@ function negated(words: string[], i: number, negators: Set<string>): boolean {
 }
 
 /**
- * Which AI Birthcert a loose name means: 'verified', 'basic', 'unclear' when it carries both kinds of wording ("Verified
- * basic AI Birthcert"), or undefined when it is not an AI Birthcert name at all. An unclear name resolves to
+ * Which Agent Cert a loose name means: 'verified', 'basic', 'unclear' when it carries both kinds of wording ("Verified
+ * basic Agent Cert"), or undefined when it is not an Agent Cert name (old AI Birthcert wording included) at all. An unclear name resolves to
  * no template, so it is asked about rather than issued or priced as either kind.
  *
  * A negated word counts for the other side (review R3): "not yet verified" says Basic, and "not the basic one" or
- * "not self-declared" says Verified, so "Verified AI Birthcert, not the basic one" is plainly Verified.
+ * "not self-declared" says Verified, so "Verified Agent Cert, not the basic one" is plainly Verified.
  */
-export function aiBirthcertKindOfName(input: string): 'verified' | 'basic' | 'unclear' | undefined {
+export function agentCertKindOfName(input: string): 'verified' | 'basic' | 'unclear' | undefined {
   if (/^did:zid:/.test(input)) return undefined
   if (!namesAgentCredential(input)) return undefined
   const words = input.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
@@ -138,18 +138,18 @@ export function aiBirthcertKindOfName(input: string): 'verified' | 'basic' | 'un
 }
 
 /**
- * True for a loose name of the VERIFIED AI Birthcert ("Verified AI Birthcert", "verified birthcert",
- * "verified_ai_birthcert", "birthcert verification", "MyDigital ID AI Birthcert"), which no template alias may
- * resolve. Every such name also contains "birthcert", so before this it resolved to the BASIC template:
+ * True for a loose name of the VERIFIED Agent Cert ("Verified Agent Cert", "verified_agent_cert", and the old wording
+ * "verified birthcert", "birthcert verification", "MyDigital ID AI Birthcert"), which no template alias may
+ * resolve. Every such name also names the credential, so before this it resolved to the BASIC template:
  * in a QA run a user who chose Verified was priced, and could have been issued, the Basic one.
  *
- * Verification wording (verified / verify / verification, MyDigital ID, MyID) means Verified; a negating or
+ * Verification wording (verified / verify / verification, MyDigital ID, Onfido, MyID) means Verified; a negating or
  * self-declared word ("not yet verified", "non-verified", "self-verified", "without verification", "basic") means
  * Basic. A guess either way costs nothing: subscribe_and_issue refuses a Verified name, and the paid tools ask before
  * paying.
  */
-export function isVerifiedAiBirthcertName(input: string): boolean {
-  return aiBirthcertKindOfName(input) === 'verified'
+export function isVerifiedAgentCertName(input: string): boolean {
+  return agentCertKindOfName(input) === 'verified'
 }
 
 /**
@@ -162,7 +162,7 @@ export function isVerifiedAiBirthcertName(input: string): boolean {
 function findEntry(templateId: string, network: string): TemplateAliasEntry | undefined {
   const entries = TEMPLATE_ALIASES.filter((e) => e.network === networkKey(network))
   if (/^did:zid:/.test(templateId)) return entries.find((e) => e.templateId === templateId)
-  const kind = aiBirthcertKindOfName(templateId)
+  const kind = agentCertKindOfName(templateId)
   if (kind === 'verified' || kind === 'unclear') return undefined
   const normalized = normalize(templateId)
   return entries.find((e) => e.match.some((m) => normalized.includes(m)))

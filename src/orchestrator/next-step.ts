@@ -19,7 +19,7 @@ export type NextStep =
   /** Nothing stands in the way: collect the details the credential needs. */
   | 'collect_details'
   /**
-   * An AI Birthcert with nothing in the way: unless the user has already said Basic or Verified, ask which first (the
+   * An Agent Cert with nothing in the way: unless the user has already said Basic or Verified, ask which first (the
    * `choice` note), then collect the details.
    */
   | 'confirm_kind_then_collect_details'
@@ -27,6 +27,6 @@ export type NextStep =
   | 'show_credential'
   /**
    * It did not go ahead: tell the user what the result's text says, and take only the next step that text names, if any
-   * (it often names one, such as check_ai_birthcert_verification). Never retry a payment on your own (review R2).
+   * (it often names one, such as check_agent_cert_verification). Never retry a payment on your own (review R2).
    */
   | 'follow_message'

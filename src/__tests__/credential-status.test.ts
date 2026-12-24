@@ -4,7 +4,6 @@
  * presentation.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { fakeRegistry } from './helpers/fake-registry.js'
 import { MbiClient, MbiError } from '../clients/mbi-client'
 import {
   createCredentialStatusChecker,
@@ -93,6 +92,17 @@ describe('createCredentialStatusChecker', () => {
     expect(await check(vc)).toEqual({ state: 'unknown', reason: 'MBI /x request failed: fetch failed' })
   })
 
+  it('MBI never answering (no HTTP response) is unknown and marked unreachable; an MBI answer is not', async () => {
+    const down = Object.assign(new Error('MBI /x request failed: fetch failed'), { unreachable: true })
+    expect(await createCredentialStatusChecker({ revokeStatus: vi.fn().mockRejectedValue(down) })(vc)).toEqual({
+      state: 'unknown',
+      reason: 'MBI /x request failed: fetch failed',
+      unreachable: true,
+    })
+    const answered = Object.assign(new Error('MBI vc/ext/revoke/status failed — HTTP 500: VC not found'), { httpStatus: 500 })
+    expect(await createCredentialStatusChecker({ revokeStatus: vi.fn().mockRejectedValue(answered) })(vc)).not.toHaveProperty('unreachable')
+  })
+
   it('a long error body is clipped, not relayed whole', async () => {
     const check = createCredentialStatusChecker({ revokeStatus: vi.fn().mockRejectedValue(new Error('x'.repeat(5000))) })
     const s = await check(vc)
@@ -120,7 +130,7 @@ describe('createCredentialStatusChecker', () => {
     const check = createCredentialStatusChecker({ revokeStatus, timeoutMs: 8_000 })
     const pending = check(vc)
     await vi.advanceTimersByTimeAsync(8_001)
-    expect(await pending).toEqual({ state: 'unknown', reason: 'MBI did not answer within 8 seconds' })
+    expect(await pending).toEqual({ state: 'unknown', reason: 'MBI did not answer within 8 seconds', unreachable: true })
     reject(new Error('late'))
     await vi.advanceTimersByTimeAsync(10)
   })
@@ -224,12 +234,10 @@ function toolDeps(over: Record<string, unknown> = {}) {
       config: { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:testnet' },
       makeWallet: vi.fn().mockReturnValue(wallet) as never,
       payer: vi.fn(),
-      avgPresentationFor: vi.fn(() => ({
-        preview: vi.fn().mockResolvedValue({ credentialQuery: { credentials: [{ id: 'tpl', claims: [{ path: ['ownerVerified'] }] }] }, serviceName: 'Test service', serviceDid: 'did:zid:test-service', state: 'st' }),
+      avgPresentation: {
+        preview: vi.fn().mockResolvedValue({ credentialQuery: { credentials: [{ id: 'tpl', claims: [{ path: ['ownerVerified'] }] }] }, serviceName: 'Test service', state: 'st' }),
         abort: vi.fn().mockResolvedValue(true),
-      })),
-      // The service's registry card names the AVG the test proof requests name.
-      registry: fakeRegistry({ 'did:zid:test-service': { name: 'Test service', avgUrl: 'https://avg.test' } }).dep(),
+      },
       subscribeDeps: {} as never,
       createAccount: vi.fn(),
       saveAccount: vi.fn(),
@@ -243,14 +251,14 @@ function toolDeps(over: Record<string, unknown> = {}) {
 }
 
 describe('prove_identity', () => {
-  // The wallet presents only the Verified AI Birthcert, only to the verifier in its own config, and refuses with a coded
+  // The wallet presents only the Verified Agent Cert, only to the verifier in its own config, and refuses with a coded
   // reason otherwise. The revocation check runs before presenting: revoked refuses, unknown warns and presents.
   const AVG = 'https://avg.test'
   const VERIFIED_TPL = 'tpl-verified'
   const BASIC_TPL = 'tpl-basic'
-  const config = { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:testnet', verifierPin: AVG, aiBirthcertVerifiedTemplateId: VERIFIED_TPL }
-  const verifiedVc = { id: 'did:zid:vc-1', validUntil: '2099-01-01T00:00:00Z', credentialSubject: { id: 'did:zid:h', verifiedAiBirthcert: { agentName: 'a', ownerVerified: 'true' } } }
-  const basicVc = { id: 'did:zid:vc-basic', validUntil: '2099-01-01T00:00:00Z', credentialSubject: { id: 'did:zid:h', aiBirthcert: { agentName: 'a' } } }
+  const config = { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:testnet', oid4vpBaseUrl: AVG, agentCertVerifiedTemplateId: VERIFIED_TPL }
+  const verifiedVc = { id: 'did:zid:vc-1', validUntil: '2099-01-01T00:00:00Z', credentialSubject: { id: 'did:zid:h', '(azw)VerifiedAgentCert': { agentName: 'a', ownerVerified: 'true' } } }
+  const basicVc = { id: 'did:zid:vc-basic', validUntil: '2099-01-01T00:00:00Z', credentialSubject: { id: 'did:zid:h', '(azw)BasicAgentCert': { agentName: 'a' } } }
   const header = (uri = `${AVG}/v1/presentation/req-1`) =>
     Buffer.from(JSON.stringify({ request_id: 'req-1', request_uri: uri, verification_data: { requestUri: uri, nonce: 'n1' }, nonce: 'n1' }), 'utf8').toString('base64url')
   const entry = (templateId: string, vc: unknown, validUntil = '2099-01-01T00:00:00Z') => ({ templateId, vc, issuedAt: '2026-01-01T00:00:00Z', validUntil })
@@ -265,7 +273,7 @@ describe('prove_identity', () => {
   it('picks the Verified credential when Basic and Verified are both cached', async () => {
     const { deps } = setup({ cache: cacheOf(entry(BASIC_TPL, basicVc), entry(VERIFIED_TPL, verifiedVc)) })
     const out = await createTools(deps as never).prove_identity({ proofRequest: header() })
-    expect(deps.makeWallet).toHaveBeenCalledWith(expect.objectContaining({ vc: verifiedVc }), AVG)
+    expect(deps.makeWallet).toHaveBeenCalledWith(expect.objectContaining({ vc: verifiedVc }))
     expect(out).toEqual({ proofResponseHeader: 'HDR', verified: true, presentationId: 'req-1' })
   })
 
@@ -275,7 +283,7 @@ describe('prove_identity', () => {
     expect(wallet.respondToChallenge).not.toHaveBeenCalled()
   })
 
-  it('CREDENTIAL_NOT_HELD for an explicit vc that is not a Verified AI Birthcert', async () => {
+  it('CREDENTIAL_NOT_HELD for an explicit vc that is not a Verified Agent Cert', async () => {
     const { deps, wallet } = setup()
     expect(await codeOf(createTools(deps as never).prove_identity({ proofRequest: header(), vc: basicVc }))).toBe('CREDENTIAL_NOT_HELD')
     expect(wallet.respondToChallenge).not.toHaveBeenCalled()

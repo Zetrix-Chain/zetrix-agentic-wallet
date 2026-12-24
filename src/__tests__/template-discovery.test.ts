@@ -398,7 +398,7 @@ describe('the config reaches the handlers', () => {
         policyRegistryAddress: 'REGISTRY-SENTINEL',
         policyTemplateAddress: 'TEMPLATE-SENTINEL',
         policyTemplatePublisher: 'PUBLISHER-SENTINEL',
-        aiBirthcertVerifiedTemplateId: 'VERIFIED-TEMPLATE-SENTINEL',
+        agentCertVerifiedTemplateId: 'VERIFIED-TEMPLATE-SENTINEL',
       },
       'did:zid:holder',
       'ZTX3owner',
@@ -410,7 +410,7 @@ describe('the config reaches the handlers', () => {
       policyRegistryAddress: 'REGISTRY-SENTINEL',
       policyTemplateAddress: 'TEMPLATE-SENTINEL',
       policyTemplatePublisher: 'PUBLISHER-SENTINEL',
-      aiBirthcertVerifiedTemplateId: 'VERIFIED-TEMPLATE-SENTINEL',
+      agentCertVerifiedTemplateId: 'VERIFIED-TEMPLATE-SENTINEL',
     })
   })
 })

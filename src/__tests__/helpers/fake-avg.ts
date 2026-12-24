@@ -13,7 +13,7 @@ export interface FakeAvgOptions {
   templateId: string
   /** The verbatim HMAC-signed payload string; defaults to a VERIFIED result for `presentationId`. */
   signedResult?: string
-  /** The claim names the request asks for under `verifiedAgentCert`; defaults to the dummy gateway's own. */
+  /** The claim names the request asks for under `(azw)VerifiedAgentCert`; defaults to the dummy gateway's own. */
   claims?: string[]
 }
 

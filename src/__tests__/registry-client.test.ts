@@ -238,8 +238,29 @@ describe('readRegistryEntry', () => {
         supportedTrust: ['Service Cert'],
         capabilityTags: ['logistics'],
         agentCardUrl: `https://agent-registry.myegdev2.com/v1/entries/${ID}/agent-card.json`,
+        tierSettings: null,
+        minimumAge: null,
+        verifiedEndpoints: ['https://parcel.example.com/a2a'],
       },
+      policy: null,
+      rawCard: CARD,
     })
+  })
+
+  it('reads the card policy, keeping what the registry sent for the snapshot', async () => {
+    const policy = { templateDID: 'did:zid:tpl', serviceVersion: '1.2.0', tier1: [{ tool: 'track', endpoint: '/track', description: 'Track a parcel' }] }
+    const read = await readRegistryEntry(BASE, () => reply(200, { ...CARD, zetrix: { ...CARD.zetrix, policy } }), ID)
+    expect(read).toMatchObject({
+      found: true,
+      policy: { ok: true, policy: { templateDid: 'did:zid:tpl', serviceVersion: '1.2.0', tools: [{ tool: 'track', tier: '1', endpoint: '/track' }] } },
+      rawPolicy: policy,
+    })
+  })
+
+  it('still returns the entry when its card policy cannot be read, with the problem', async () => {
+    const policy = { templateDID: 'did:zid:tpl', serviceVersion: 'latest' }
+    const read = await readRegistryEntry(BASE, () => reply(200, { ...CARD, zetrix: { ...CARD.zetrix, policy } }), ID)
+    expect(read).toMatchObject({ found: true, entry: { id: ID }, policy: { ok: false, problem: expect.stringContaining('service version') } })
   })
 
   it('does not return a suspended entry, even though the registry still serves its card', async () => {

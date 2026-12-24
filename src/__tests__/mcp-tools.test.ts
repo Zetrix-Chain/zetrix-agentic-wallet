@@ -6,7 +6,6 @@ import { join } from 'node:path'
 import { buildToolContent } from '../tool-result'
 import { describe, it, expect, vi } from 'vitest'
 import { createTools } from '../mcp-tools'
-import { fakeRegistry } from './helpers/fake-registry'
 
 function makeDeps() {
   const wallet = { respondToChallenge: vi.fn().mockResolvedValue({ headerValue: 'HDR', verified: true, presentationId: 'req-1' }) }
@@ -34,12 +33,10 @@ function makeDeps() {
     config: { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:testnet' },
     makeWallet: makeWallet as never,
     payer,
-    avgPresentationFor: () => ({
-      preview: vi.fn().mockResolvedValue({ credentialQuery: { credentials: [{ id: 'tpl', claims: [{ path: ['ownerVerified'] }] }] }, serviceName: 'Test service', serviceDid: 'did:zid:test-service', state: 'st' }),
+    avgPresentation: {
+      preview: vi.fn().mockResolvedValue({ credentialQuery: { credentials: [{ id: 'tpl', claims: [{ path: ['ownerVerified'] }] }] }, serviceName: 'Test service', state: 'st' }),
       abort: vi.fn().mockResolvedValue(true),
-    }),
-    // The service's registry card names the AVG the test proof requests name.
-    registry: fakeRegistry({ 'did:zid:test-service': { name: 'Test service', avgUrl: 'https://avg.test' } }).dep(),
+    },
     subscribeDeps: { mbi: mbi as never, sign, pay, holderDid: 'did:zid:h' },
     createAccount,
     saveAccount,
@@ -64,6 +61,18 @@ describe('createTools', () => {
     const { deps } = makeDeps()
     const out = await createTools(deps).wallet_status()
     expect(out.credentials).toEqual([])
+  })
+
+  it('wallet_status returns due expiry reminders, and leaves the field out when none are due', async () => {
+    const { deps } = makeDeps()
+    const reminder = {
+      credential: 'Verified Agent Cert' as const, vcId: 'vc-1', validUntil: '2027-01-01T00:00:00Z', daysLeft: 5, leadDays: 7, message: 'Tell the owner: ...',
+    }
+    const expiryReminders = vi.fn().mockResolvedValueOnce([reminder]).mockResolvedValueOnce([])
+    const tools = createTools({ ...deps, expiryReminders })
+    expect(await tools.wallet_status()).toMatchObject({ expiryReminders: [reminder] })
+    expect(await tools.wallet_status()).not.toHaveProperty('expiryReminders')
+    expect(await createTools(deps).wallet_status()).not.toHaveProperty('expiryReminders')
   })
 
   it('wallet_status includes tokenBalance when token is provided and resolves', async () => {
@@ -139,14 +148,14 @@ describe('createTools', () => {
 
   it('prove_identity builds a per-request wallet from the client VC and delegates', async () => {
     const { deps, wallet, makeWallet } = makeDeps()
-    const vc = { id: 'vc-1', credentialSubject: { verifiedAiBirthcert: { ownerVerified: 'true' } } }
-    const proofRequest = Buffer.from(JSON.stringify({ request_id: 'req-1', request_uri: 'https://avg.test/v1/presentation/req-1', verification_data: { requestUri: 'https://avg.test/v1/presentation/req-1' } }), 'utf8').toString('base64url')
-    const tools = createTools({ ...deps, config: { ...deps.config, verifierPin: 'https://avg.test', aiBirthcertVerifiedTemplateId: 'tpl-verified' } })
+    const vc = { id: 'vc-1', credentialSubject: { '(azw)VerifiedAgentCert': { ownerVerified: 'true' } } }
+    const proofRequest = Buffer.from(JSON.stringify({ request_id: 'req-1', request_uri: 'https://avg.test/v1/presentation/req-1' }), 'utf8').toString('base64url')
+    const tools = createTools({ ...deps, config: { ...deps.config, oid4vpBaseUrl: 'https://avg.test', agentCertVerifiedTemplateId: 'tpl-verified' } })
     // mykad.name is outside the defaults, so the owner is asked first.
     const ask = (await tools.prove_identity({ proofRequest, vc, revealAttribute: ['mykad.name'] })) as unknown as { consentId: string }
     expect(makeWallet).not.toHaveBeenCalled()
     const out = await tools.prove_identity({ proofRequest, vc, revealAttribute: ['mykad.name'], ownerConsent: { consentId: ask.consentId, approved: true } })
-    expect(makeWallet).toHaveBeenCalledWith({ vc, revealAttribute: ['mykad.name'] }, 'https://avg.test')
+    expect(makeWallet).toHaveBeenCalledWith({ vc, revealAttribute: ['mykad.name'] })
     expect(wallet.respondToChallenge).toHaveBeenCalledWith(proofRequest, 'did:zid:h')
     expect(out).toEqual({ proofResponseHeader: 'HDR', verified: true, presentationId: 'req-1' })
   })
@@ -169,7 +178,7 @@ describe('createTools', () => {
     const { deps, mbi } = makeDeps()
     await createTools(deps).subscribe_and_issue({ templateId: 'AI Birthcert', attributes: { name: 'x' } })
     const sentData = JSON.parse((mbi.applyChallenge.mock.calls[0][0] as { data: string }).data)
-    expect(sentData[0].templateId).toBe('did:zid:3156551c0f6c2eefe1980d8c4bc350650b928640ae767450cfaf45e774bc63aa')
+    expect(sentData[0].templateId).toBe('did:zid:4f6de1238e749adcabc3302aa671bf263e8f65bf66e4b67f248731d8244f89d2')
   })
 
   // on mainnet the alias resolves to the Basic Agent Cert 1.0.0 template.
@@ -192,7 +201,7 @@ describe('createTools', () => {
     const { deps, mbi } = makeDeps()
     await createTools(deps).subscribe_and_issue({ templateId: 'AI Birthcert', attributes: { name: 'x' } })
     const sentData = JSON.parse((mbi.applyChallenge.mock.calls[0][0] as { data: string }).data)
-    expect(sentData[0].passDesignId).toBe('did:zid:7e13e2179f1d337f4d09aa3d680a45bba077f7304fa28c163a0026098309dbdd')
+    expect(sentData[0].passDesignId).toBe('did:zid:c710e55bc93bbf444a2ac7ee9932994ab5d6a5e03599390b4c8f6cbce22b5fc9')
   })
 
   it('subscribe_and_issue sends the mainnet Basic Agent Cert passDesignId on mainnet, never the legacy AI Birthcert one', async () => {
@@ -203,7 +212,7 @@ describe('createTools', () => {
     expect(sentData[0].passDesignId).toBe('did:zid:ff04c93a9906059ade4dfb95e724a1a47cdf43cf55bd3bfb121376958ab604c2')
   })
 
-  it('subscribe_and_issue omits passDesignId entirely for a template that is not the Basic Birthcert', async () => {
+  it('subscribe_and_issue omits passDesignId entirely for a template that is not the Basic Agent Cert', async () => {
     const { deps, mbi } = makeDeps()
     await createTools(deps).subscribe_and_issue({ templateId: 'did:zid:t', attributes: { name: 'x' } })
     const sentData = JSON.parse((mbi.applyChallenge.mock.calls[0][0] as { data: string }).data)
@@ -253,8 +262,8 @@ describe('createTools', () => {
       attributes: { agentName: 'Agent 007', agentPurpose: 'testing', agentUsername: 'agent-007', dob: '1990/05/17', countryOfOrigin: 'Narnia' },
     })
     const sentData = JSON.parse((mbi.applyChallenge.mock.calls[0][0] as { data: string }).data)
-    expect(sentData[0].templateId).toBe('did:zid:3156551c0f6c2eefe1980d8c4bc350650b928640ae767450cfaf45e774bc63aa')
-    expect(sentData[0].passDesignId).toBe('did:zid:7e13e2179f1d337f4d09aa3d680a45bba077f7304fa28c163a0026098309dbdd')
+    expect(sentData[0].templateId).toBe('did:zid:4f6de1238e749adcabc3302aa671bf263e8f65bf66e4b67f248731d8244f89d2')
+    expect(sentData[0].passDesignId).toBe('did:zid:c710e55bc93bbf444a2ac7ee9932994ab5d6a5e03599390b4c8f6cbce22b5fc9')
     expect(sentData[0].metadata).toEqual({ agentName: 'Agent 007', agentPurpose: 'testing', agentUsername: 'agent-007', dob: '1990/05/17', countryOfOrigin: 'Narnia' })
   })
 
@@ -307,6 +316,7 @@ describe('createTools', () => {
     const cache = {
       get: vi.fn(),
       set: vi.fn(),
+      remove: vi.fn(),
       list: vi.fn().mockResolvedValue([
         { templateId: 'did:zid:t1', vc: { id: 'cached-1' }, issuedAt: '2026-01-01T00:00:00Z', validUntil: '2099-01-01T00:00:00Z' },
         { templateId: 'did:zid:t2', vc: { id: 'expired' }, issuedAt: '2020-01-01T00:00:00Z', validUntil: '2020-06-01T00:00:00Z' },
@@ -318,7 +328,7 @@ describe('createTools', () => {
 
   it('wallet_status ignores the cache when the caller explicitly supplies heldCredentials (even empty)', async () => {
     const { deps } = makeDeps()
-    const cache = { get: vi.fn(), set: vi.fn(), list: vi.fn().mockResolvedValue([{ templateId: 't', vc: { id: 'cached' }, issuedAt: '2026-01-01T00:00:00Z' }]) }
+    const cache = { get: vi.fn(), set: vi.fn(), remove: vi.fn(), list: vi.fn().mockResolvedValue([{ templateId: 't', vc: { id: 'cached' }, issuedAt: '2026-01-01T00:00:00Z' }]) }
     const out = await createTools({ ...deps, cache }).wallet_status({ heldCredentials: [] })
     expect(out.credentials).toEqual([])
     expect(cache.list).not.toHaveBeenCalled()
@@ -326,21 +336,22 @@ describe('createTools', () => {
 
   it('prove_identity auto-loads the cached Verified VC when vc is omitted', async () => {
     const { deps, makeWallet } = makeDeps()
-    const vc = { id: 'vc-1', credentialSubject: { verifiedAiBirthcert: { ownerVerified: 'true' } } }
+    const vc = { id: 'vc-1', credentialSubject: { '(azw)VerifiedAgentCert': { ownerVerified: 'true' } } }
     const cache = {
       get: vi.fn(async (id: string) => (id === 'tpl-verified' ? { templateId: id, vc, issuedAt: '2026-01-01T00:00:00Z' } : null)),
       set: vi.fn(),
+      remove: vi.fn(),
       list: vi.fn(),
     }
-    await createTools({ ...deps, cache, config: { ...deps.config, verifierPin: 'https://avg.test', aiBirthcertVerifiedTemplateId: 'tpl-verified' } }).prove_identity({ proofRequest: Buffer.from(JSON.stringify({ request_id: 'req-1', request_uri: 'https://avg.test/v1/presentation/req-1', verification_data: { requestUri: 'https://avg.test/v1/presentation/req-1' } }), 'utf8').toString('base64url') })
+    await createTools({ ...deps, cache, config: { ...deps.config, oid4vpBaseUrl: 'https://avg.test', agentCertVerifiedTemplateId: 'tpl-verified' } }).prove_identity({ proofRequest: Buffer.from(JSON.stringify({ request_id: 'req-1', request_uri: 'https://avg.test/v1/presentation/req-1' }), 'utf8').toString('base64url') })
     // The reveal list is the one read from the verifier's request, pinned so the proof shows exactly what was checked.
-    expect(makeWallet).toHaveBeenCalledWith({ vc, revealAttribute: ['verifiedAiBirthcert.ownerVerified'], issuerKeys: undefined }, 'https://avg.test')
+    expect(makeWallet).toHaveBeenCalledWith({ vc, revealAttribute: ['(azw)VerifiedAgentCert.ownerVerified'], issuerKeys: undefined })
   })
 
   it('prove_identity refuses with CREDENTIAL_NOT_HELD when vc is omitted and nothing is cached', async () => {
     const { deps } = makeDeps()
-    const cache = { get: vi.fn().mockResolvedValue(null), set: vi.fn(), list: vi.fn().mockResolvedValue([]) }
-    await expect(createTools({ ...deps, cache, config: { ...deps.config, verifierPin: 'https://avg.test', aiBirthcertVerifiedTemplateId: 'tpl-verified' } }).prove_identity({ proofRequest: Buffer.from(JSON.stringify({ request_id: 'req-1', request_uri: 'https://avg.test/v1/presentation/req-1', verification_data: { requestUri: 'https://avg.test/v1/presentation/req-1' } }), 'utf8').toString('base64url') })).rejects.toMatchObject({ code: 'CREDENTIAL_NOT_HELD' })
+    const cache = { get: vi.fn().mockResolvedValue(null), set: vi.fn(), remove: vi.fn(), list: vi.fn().mockResolvedValue([]) }
+    await expect(createTools({ ...deps, cache, config: { ...deps.config, oid4vpBaseUrl: 'https://avg.test', agentCertVerifiedTemplateId: 'tpl-verified' } }).prove_identity({ proofRequest: Buffer.from(JSON.stringify({ request_id: 'req-1', request_uri: 'https://avg.test/v1/presentation/req-1' }), 'utf8').toString('base64url') })).rejects.toMatchObject({ code: 'CREDENTIAL_NOT_HELD' })
   })
 
   it('query_contract delegates to the injected queryContract dep', async () => {
@@ -412,45 +423,45 @@ describe('get_template_schema', () => {
   })
 })
 
-describe('createTools — AI Birthcert verification', () => {
-  it('request_ai_birthcert_verification delegates to deps.verifyAiBirthcert.request', async () => {
+describe('createTools — Agent Cert verification', () => {
+  it('request_agent_cert_verification delegates to deps.verifyAgentCert.request', async () => {
     const { deps } = makeDeps()
     const request = vi.fn().mockResolvedValue({ sessionId: 's-1', verificationUrl: 'https://zvg.test/verify/tok', expiresAt: '2026-08-13T09:30:00+00:00' })
     const check = vi.fn()
-    const out = await createTools({ ...deps, verifyAiBirthcert: { request, check, clearStuckReceipt: vi.fn() } }).request_ai_birthcert_verification({ agentName: 'Procurement Assistant' })
+    const out = await createTools({ ...deps, verifyAgentCert: { request, check, clearStuckReceipt: vi.fn() } }).request_agent_cert_verification({ agentName: 'Procurement Assistant' })
 
     expect(request).toHaveBeenCalledWith({ agentName: 'Procurement Assistant' })
     expect(out).toEqual({ sessionId: 's-1', verificationUrl: 'https://zvg.test/verify/tok', expiresAt: '2026-08-13T09:30:00+00:00' })
   })
 
-  it('request_ai_birthcert_verification reports unconfigured when verifyAiBirthcert deps are absent', async () => {
+  it('request_agent_cert_verification reports unconfigured when verifyAgentCert deps are absent', async () => {
     const { deps } = makeDeps()
-    const out = await createTools(deps).request_ai_birthcert_verification({ agentName: 'Procurement Assistant' })
+    const out = await createTools(deps).request_agent_cert_verification({ agentName: 'Procurement Assistant' })
     expect(out).toEqual({ error: expect.stringContaining('not configured') })
   })
 
-  it('check_ai_birthcert_verification delegates to deps.verifyAiBirthcert.check', async () => {
+  it('check_agent_cert_verification delegates to deps.verifyAgentCert.check', async () => {
     const { deps } = makeDeps()
     const request = vi.fn()
     const check = vi.fn().mockResolvedValue({ sessionId: 's-1', status: 'pending', expiresAt: '2026-08-13T09:30:00+00:00' })
-    const out = await createTools({ ...deps, verifyAiBirthcert: { request, check, clearStuckReceipt: vi.fn() } }).check_ai_birthcert_verification()
+    const out = await createTools({ ...deps, verifyAgentCert: { request, check, clearStuckReceipt: vi.fn() } }).check_agent_cert_verification()
 
     expect(check).toHaveBeenCalledTimes(1)
     expect(out).toEqual({ sessionId: 's-1', status: 'pending', expiresAt: '2026-08-13T09:30:00+00:00' })
   })
 
-  it('check_ai_birthcert_verification reports unconfigured when verifyAiBirthcert deps are absent', async () => {
+  it('check_agent_cert_verification reports unconfigured when verifyAgentCert deps are absent', async () => {
     const { deps } = makeDeps()
-    const out = await createTools(deps).check_ai_birthcert_verification()
+    const out = await createTools(deps).check_agent_cert_verification()
     expect(out).toEqual({ error: expect.stringContaining('not configured') })
   })
 
   // R2-L07: the other two tools had both halves of this covered at the tool layer and clear_ had
   // neither. It is the destructive one, and its entire safety mechanism is the argument it forwards.
-  it('clear_stuck_payment_receipt delegates to deps.verifyAiBirthcert.clearStuckReceipt, argument intact', async () => {
+  it('clear_stuck_payment_receipt delegates to deps.verifyAgentCert.clearStuckReceipt, argument intact', async () => {
     const { deps } = makeDeps()
     const clearStuckReceipt = vi.fn().mockResolvedValue({ cleared: true, paymentReceipt: 'r-1' })
-    const tools = createTools({ ...deps, verifyAiBirthcert: { request: vi.fn(), check: vi.fn(), clearStuckReceipt } })
+    const tools = createTools({ ...deps, verifyAgentCert: { request: vi.fn(), check: vi.fn(), clearStuckReceipt } })
 
     const out = await tools.clear_stuck_payment_receipt({ confirmReceiptId: 'r-1', confirmDiscardLiveSession: true })
 
@@ -464,14 +475,14 @@ describe('createTools — AI Birthcert verification', () => {
   it('clear_stuck_payment_receipt defaults to an argument-free call, which clears nothing', async () => {
     const { deps } = makeDeps()
     const clearStuckReceipt = vi.fn().mockResolvedValue({ cleared: false, requiresConfirmation: true })
-    const tools = createTools({ ...deps, verifyAiBirthcert: { request: vi.fn(), check: vi.fn(), clearStuckReceipt } })
+    const tools = createTools({ ...deps, verifyAgentCert: { request: vi.fn(), check: vi.fn(), clearStuckReceipt } })
 
     await tools.clear_stuck_payment_receipt()
 
     expect(clearStuckReceipt).toHaveBeenCalledWith({})
   })
 
-  it('clear_stuck_payment_receipt reports unconfigured when verifyAiBirthcert deps are absent', async () => {
+  it('clear_stuck_payment_receipt reports unconfigured when verifyAgentCert deps are absent', async () => {
     const { deps } = makeDeps()
     const out = await createTools(deps).clear_stuck_payment_receipt({ confirmReceiptId: 'r-1' })
     expect(out).toEqual({ error: expect.stringContaining('not configured') })
@@ -481,17 +492,17 @@ describe('createTools — AI Birthcert verification', () => {
     const { deps } = makeDeps()
     const request = vi.fn().mockResolvedValue({ session: { sessionId: 's-1' } })
     const check = vi.fn()
-    const tools = createTools({ ...deps, verifyAiBirthcert: { request, check, clearStuckReceipt: vi.fn() } })
-    await tools.request_ai_birthcert_verification({ agentName: 'A', gasPayer: 'self' })
+    const tools = createTools({ ...deps, verifyAgentCert: { request, check, clearStuckReceipt: vi.fn() } })
+    await tools.request_agent_cert_verification({ agentName: 'A', gasPayer: 'self' })
     expect(request).toHaveBeenCalledWith(expect.objectContaining({ gasPayer: 'self' }))
   })
 
   // the user's yes reaches the orchestrator, which pays only with it.
-  it('request_ai_birthcert_verification passes confirm through', async () => {
+  it('request_agent_cert_verification passes confirm through', async () => {
     const { deps } = makeDeps()
     const request = vi.fn().mockResolvedValue({ sessionId: 's-1' })
-    const tools = createTools({ ...deps, verifyAiBirthcert: { request, check: vi.fn() } } as never)
-    await tools.request_ai_birthcert_verification({ agentName: 'A', confirm: { asset: 'ZTX', maxAmountRequired: '1', payTo: 'ZTXp', gasModel: 'self' } } as never)
+    const tools = createTools({ ...deps, verifyAgentCert: { request, check: vi.fn() } } as never)
+    await tools.request_agent_cert_verification({ agentName: 'A', confirm: { asset: 'ZTX', maxAmountRequired: '1', payTo: 'ZTXp', gasModel: 'self' } } as never)
     expect(request).toHaveBeenCalledWith(expect.objectContaining({ confirm: { asset: 'ZTX', maxAmountRequired: '1', payTo: 'ZTXp', gasModel: 'self' } }))
   })
 
@@ -499,14 +510,14 @@ describe('createTools — AI Birthcert verification', () => {
     const { deps } = makeDeps()
     const request = vi.fn().mockResolvedValue({ session: { sessionId: 's-1' } })
     const check = vi.fn()
-    const tools = createTools({ ...deps, verifyAiBirthcert: { request, check, clearStuckReceipt: vi.fn() } })
-    await tools.request_ai_birthcert_verification({ agentName: 'A' })
+    const tools = createTools({ ...deps, verifyAgentCert: { request, check, clearStuckReceipt: vi.fn() } })
+    await tools.request_agent_cert_verification({ agentName: 'A' })
     const arg = request.mock.calls[0][0]
     expect(arg.gasPayer).toBeUndefined()
   })
 
   // the tool layer passes the earlier-payment lookup through to preflight for the Verified one.
-  it('credential_preflight for the Verified AI Birthcert reports an earlier payment the next link reuses', async () => {
+  it('credential_preflight for the Verified Agent Cert reports an earlier payment the next link reuses', async () => {
     const { deps } = makeDeps()
     const JMYR = 'ZTX3WeinXtt28YMyr4vUZ14ddTgEMGeuc1e6b'
     const request = vi.fn().mockResolvedValue({ quote: { asset: JMYR, maxAmountRequired: '1000000', gasModel: 'sponsored' } })
@@ -516,9 +527,9 @@ describe('createTools — AI Birthcert verification', () => {
       ...deps,
       queryTokenBalance,
       paymentCaps: { [JMYR]: '5000000' },
-      verifyAiBirthcert: { request, check: vi.fn(), clearStuckReceipt: vi.fn(), findUnusedPayment },
+      verifyAgentCert: { request, check: vi.fn(), clearStuckReceipt: vi.fn(), findUnusedPayment },
     } as never)
-    const out = (await tools.credential_preflight({ credential: 'verified_ai_birthcert' })) as unknown as Record<string, unknown>
+    const out = (await tools.credential_preflight({ credential: 'verified_agent_cert' })) as unknown as Record<string, unknown>
     expect(findUnusedPayment).toHaveBeenCalledTimes(1)
     expect(out.unusedPayment).toMatchObject({ agentName: 'PMRBot', linkOpen: false })
     expect(out.ready).toBe(true)
@@ -529,7 +540,7 @@ describe('createTools — AI Birthcert verification', () => {
   // asking "what does this cost?" could mint a credential carrying whatever attributes the pricing
   // call invented. POST /v1/vc/pay/quote cannot issue, which is why preflight uses it instead.
   describe('credential_preflight pricing a template credential', () => {
-    const TPL = 'did:zid:3156551c0f6c2eefe1980d8c4bc350650b928640ae767450cfaf45e774bc63aa'
+    const TPL = 'did:zid:4f6de1238e749adcabc3302aa671bf263e8f65bf66e4b67f248731d8244f89d2'
     const JMYR = 'ZTX3WeinXtt28YMyr4vUZ14ddTgEMGeuc1e6b'
 
     function templateDeps() {
@@ -676,9 +687,9 @@ describe('createTools — AI Birthcert verification', () => {
 
 // the tool layer decides which template is the Basic AI Birthcert for the note, from the network's alias.
 describe('credential_preflight: the Basic-or-Verified note, through the tool', () => {
-  const BASIC_TESTNET = 'did:zid:3156551c0f6c2eefe1980d8c4bc350650b928640ae767450cfaf45e774bc63aa'
+  const BASIC_TESTNET = 'did:zid:4f6de1238e749adcabc3302aa671bf263e8f65bf66e4b67f248731d8244f89d2'
 
-  it('is on a Basic AI Birthcert asked for by its name', async () => {
+  it('is on a Basic Agent Cert asked for by its name', async () => {
     const { deps } = makeDeps()
     const out = (await createTools({
       ...deps,
@@ -688,7 +699,7 @@ describe('credential_preflight: the Basic-or-Verified note, through the tool', (
     expect(out.choice).toMatch(/This result is for the BASIC one/)
   })
 
-  it('is on a Basic AI Birthcert asked for by its template id', async () => {
+  it('is on a Basic Agent Cert asked for by its template id', async () => {
     const { deps } = makeDeps()
     const out = (await createTools({
       ...deps,
@@ -709,19 +720,19 @@ describe('credential_preflight: the Basic-or-Verified note, through the tool', (
   })
 
   // Review R1-L7: the Basic template id differs by network, and the Verified template is not the Basic one.
-  it('recognises the MAINNET Basic Agent Cert by its id on a mainnet wallet, and prices it', async () => {
+  it('recognises the MAINNET Basic Agent Cert by name on a mainnet wallet, and prices it', async () => {
     const { deps } = makeDeps()
     const out = (await createTools({
       ...deps,
       config: { ...deps.config, network: 'zetrix:mainnet' },
       queryTokenBalance: vi.fn().mockResolvedValue({ token: 'JMYR', balance: '5000000', decimals: 6, display: '5 JMYR' }),
-    }).credential_preflight({ credential: 'did:zid:f57f2270df54fab42e8ae95d21853bff5cd0ed755a668a3bf54e72d8a00bbe91' })) as { choice?: string; blockers: string[] }
+    }).credential_preflight({ credential: 'Agent Cert' })) as { choice?: string; blockers: string[] }
 
     expect(out.choice).toMatch(/This result is for the BASIC one/)
     expect(out.blockers.join(' ')).not.toMatch(/AI_BIRTHCERT_RETIRED/)
   })
 
-  it('does not take the TESTNET Basic id for the Basic AI Birthcert on a mainnet wallet', async () => {
+  it('does not take the TESTNET Basic id for the Basic Agent Cert on a mainnet wallet', async () => {
     const { deps } = makeDeps()
     const out = (await createTools({
       ...deps,
@@ -732,19 +743,19 @@ describe('credential_preflight: the Basic-or-Verified note, through the tool', (
     expect(out.choice).toBeUndefined()
   })
 
-  it('does not take the Verified AI Birthcert template id for the Basic one', async () => {
+  it('does not take the Verified Agent Cert template id for the Basic one', async () => {
     const { deps } = makeDeps()
     const out = (await createTools({
       ...deps,
       queryTokenBalance: vi.fn().mockResolvedValue({ token: 'JMYR', balance: '5000000', decimals: 6, display: '5 JMYR' }),
-    }).credential_preflight({ credential: 'did:zid:6275ce616055a44632c86aeea9176232fb24f9a6c6d4fe0cf7c3f5de97ad2da4' })) as { choice?: string }
+    }).credential_preflight({ credential: 'did:zid:e5632efa730f2ab9e9939c4f45d5a9fa7f401c9e5782510bc6435e1224b9b526' })) as { choice?: string }
 
     expect(out.choice).toBeUndefined()
   })
 
   it('on a wallet where the Verified kind is not configured, still carries the note, and says Basic is the only one to offer', async () => {
     const { deps } = makeDeps()
-    const out = (await createTools({ ...deps, verifyAiBirthcert: undefined }).credential_preflight({ credential: 'verified_ai_birthcert' })) as {
+    const out = (await createTools({ ...deps, verifyAgentCert: undefined }).credential_preflight({ credential: 'verified_agent_cert' })) as {
       ready: boolean
       choice?: string
     }
@@ -757,22 +768,22 @@ describe('credential_preflight: the Basic-or-Verified note, through the tool', (
 
 describe('create_verification_qr', () => {
   const link = { created: true, link: 'https://link.myid.test/agentic-verify?referenceId=v2-1', referenceId: 'v2-1' }
-  const VERIFIED = 'did:zid:6275ce616055a44632c86aeea9176232fb24f9a6c6d4fe0cf7c3f5de97ad2da4'
-  const BASIC_TESTNET = 'did:zid:3156551c0f6c2eefe1980d8c4bc350650b928640ae767450cfaf45e774bc63aa'
+  const VERIFIED = 'did:zid:e5632efa730f2ab9e9939c4f45d5a9fa7f401c9e5782510bc6435e1224b9b526'
+  const BASIC_TESTNET = 'did:zid:4f6de1238e749adcabc3302aa671bf263e8f65bf66e4b67f248731d8244f89d2'
   const BASIC_MAINNET = 'did:zid:f57f2270df54fab42e8ae95d21853bff5cd0ed755a668a3bf54e72d8a00bbe91'
-  const LEGACY_BASIC_MAINNET = 'did:zid:19091d19049abb8869b4b8e2f4a887bd1d1d86e5f5ebd0c8297000255f67765b'
   const OTHER = 'did:zid:c042e49e55ffe1b0ee835e6a8b3d1aec720fb1cb01dca17c4b3e5c2194949a6c'
   type Held = { templateId: string; vc: unknown; validUntil?: string }
   const cacheOf = (...held: Held[]) => ({
     get: vi.fn(),
     set: vi.fn(),
+    remove: vi.fn(),
     list: vi.fn().mockResolvedValue(held.map((h) => ({ ...h, issuedAt: '2026-01-01T00:00:00Z' }))),
   })
-  /** A wallet that holds `held`, on testnet where the Verified AI Birthcert's template id is known. */
+  /** A wallet that holds `held`, on testnet where the Verified Agent Cert's template id is known. */
   const holding = (deps: ReturnType<typeof makeDeps>['deps'], ...held: Held[]) => ({
     ...deps,
     cache: cacheOf(...held),
-    config: { ...deps.config, aiBirthcertVerifiedTemplateId: VERIFIED },
+    config: { ...deps.config, agentCertVerifiedTemplateId: VERIFIED },
   })
 
   describe('credential: which kind to present, asked for by the caller', () => {
@@ -781,14 +792,14 @@ describe('create_verification_qr', () => {
     const both = (deps: ReturnType<typeof makeDeps>['deps']) =>
       holding(deps, { templateId: VERIFIED, vc: VERIFIED_VC }, { templateId: BASIC_TESTNET, vc: BASIC_VC })
 
-    it('presents the Basic AI Birthcert when asked for it, even though a Verified one is held (QA: the Verified one was shown for "Show Basic VC QR")', async () => {
+    it('presents the Basic Agent Cert when asked for it, even though a Verified one is held (QA: the Verified one was shown for "Show Basic VC QR")', async () => {
       const { deps } = makeDeps()
       const createVerificationLink = vi.fn().mockResolvedValue(link)
 
       const out = await createTools({ ...both(deps), createVerificationLink }).create_verification_qr({ credential: 'basic' })
 
       expect(createVerificationLink.mock.calls[0][0].vc).toEqual(BASIC_VC)
-      expect(out).toMatchObject({ created: true, credentialUsed: 'Basic AI Birthcert', credentialKind: 'basic' })
+      expect(out).toMatchObject({ created: true, credentialUsed: 'Basic Agent Cert', credentialKind: 'basic' })
       expect((out as { message: string }).message).toMatch(/does not mean the owner was verified/)
     })
 
@@ -812,14 +823,14 @@ describe('create_verification_qr', () => {
       expect(out).toMatchObject({ credentialKind: 'verified' })
     })
 
-    it('refuses "basic" when no valid Basic AI Birthcert is held, and presents nothing in its place', async () => {
+    it('refuses "basic" when no valid Basic Agent Cert is held, and presents nothing in its place', async () => {
       const { deps } = makeDeps()
       const createVerificationLink = vi.fn().mockResolvedValue(link)
 
       const out = await createTools({ ...holding(deps, { templateId: VERIFIED, vc: VERIFIED_VC }), createVerificationLink }).create_verification_qr({ credential: 'basic' })
 
       expect(out).toMatchObject({ created: false })
-      expect((out as { reason: string }).reason).toMatch(/no valid Basic AI Birthcert/)
+      expect((out as { reason: string }).reason).toMatch(/no valid Basic Agent Cert/)
       expect((out as { reason: string }).reason).toMatch(/Nothing was presented in its place/)
       expect(createVerificationLink).not.toHaveBeenCalled()
     })
@@ -831,7 +842,7 @@ describe('create_verification_qr', () => {
       const out = await createTools({ ...holding(deps, { templateId: BASIC_TESTNET, vc: BASIC_VC }), createVerificationLink }).create_verification_qr({ credential: 'verified' })
 
       expect(out).toMatchObject({ created: false })
-      expect((out as { reason: string }).reason).toMatch(/no valid Verified AI Birthcert/)
+      expect((out as { reason: string }).reason).toMatch(/no valid Verified Agent Cert/)
       expect((out as { reason: string }).reason).toMatch(/do not offer the Basic one as proof of verification/)
       expect(createVerificationLink).not.toHaveBeenCalled()
     })
@@ -883,7 +894,7 @@ describe('create_verification_qr', () => {
   })
 
   describe('which credential it presents when none is named', () => {
-    it('presents the Verified AI Birthcert when the wallet holds one, and passes the other inputs through', async () => {
+    it('presents the Verified Agent Cert when the wallet holds one, and passes the other inputs through', async () => {
       const { deps } = makeDeps()
       const createVerificationLink = vi.fn().mockResolvedValue(link)
 
@@ -893,10 +904,10 @@ describe('create_verification_qr', () => {
       })
 
       expect(createVerificationLink).toHaveBeenCalledWith({ vc: { id: 'verified-vc' }, revealAttribute: ['a.b'], revealAll: undefined, expiryMinutes: 10 })
-      expect(out).toMatchObject({ ...link, credentialUsed: 'Verified AI Birthcert', credentialKind: 'verified' })
+      expect(out).toMatchObject({ ...link, credentialUsed: 'Verified Agent Cert', credentialKind: 'verified' })
     })
 
-    it('prefers the Verified AI Birthcert over the Basic one and over any other credential held', async () => {
+    it('prefers the Verified Agent Cert over the Basic one and over any other credential held', async () => {
       const { deps } = makeDeps()
       const createVerificationLink = vi.fn().mockResolvedValue(link)
 
@@ -908,7 +919,7 @@ describe('create_verification_qr', () => {
       expect(createVerificationLink.mock.calls[0][0].vc).toEqual({ id: 'verified-vc' })
     })
 
-    it('falls back to the Basic AI Birthcert when there is no Verified one', async () => {
+    it('falls back to the Basic Agent Cert when there is no Verified one', async () => {
       const { deps } = makeDeps()
       const createVerificationLink = vi.fn().mockResolvedValue(link)
 
@@ -918,7 +929,7 @@ describe('create_verification_qr', () => {
       }).create_verification_qr({})
 
       expect(createVerificationLink.mock.calls[0][0].vc).toEqual({ id: 'basic-vc' })
-      expect(out).toMatchObject({ credentialUsed: 'Basic AI Birthcert' })
+      expect(out).toMatchObject({ credentialUsed: 'Basic Agent Cert' })
     })
 
     it('falls back to the Basic one when the Verified one has expired', async () => {
@@ -938,7 +949,7 @@ describe('create_verification_qr', () => {
       const createVerificationLink = vi.fn().mockResolvedValue(link)
       const mainnet = {
         ...deps,
-        config: { ...deps.config, network: 'zetrix:mainnet', aiBirthcertVerifiedTemplateId: undefined },
+        config: { ...deps.config, network: 'zetrix:mainnet', agentCertVerifiedTemplateId: undefined },
         cache: cacheOf({ templateId: BASIC_TESTNET, vc: { id: 'testnet-basic' } }, { templateId: BASIC_MAINNET, vc: { id: 'mainnet-basic' } }),
       }
 
@@ -958,9 +969,9 @@ describe('create_verification_qr', () => {
 
       expect(out).toMatchObject({ created: false })
       const reason = (out as { reason: string }).reason
-      expect(reason).toMatch(/Verified AI Birthcert/)
-      expect(reason).toMatch(/Basic AI Birthcert/)
-      expect(reason).toMatch(/request_ai_birthcert_verification/)
+      expect(reason).toMatch(/Verified Agent Cert/)
+      expect(reason).toMatch(/Basic Agent Cert/)
+      expect(reason).toMatch(/request_agent_cert_verification/)
       expect(reason).toMatch(/subscribe_and_issue/)
       expect(createVerificationLink).not.toHaveBeenCalled()
     })
@@ -971,7 +982,7 @@ describe('create_verification_qr', () => {
       const out = await createTools({ ...deps, createVerificationLink: vi.fn() }).create_verification_qr({})
 
       expect(out).toMatchObject({ created: false })
-      expect((out as { reason: string }).reason).toMatch(/request_ai_birthcert_verification/)
+      expect((out as { reason: string }).reason).toMatch(/request_agent_cert_verification/)
     })
   })
 
@@ -980,11 +991,11 @@ describe('create_verification_qr', () => {
       id: 'verified-vc',
       credentialSubject: {
         id: 'did:zid:h',
-        verifiedAgentCert: { agentName: 'a', ownerName: 'n', ownerId: 'i', evidenceProvider: 'e', ownerVerified: true, dob: 'd' },
+        '(azw)VerifiedAgentCert': { agentName: 'a', ownerDid: 'n', ownerType: 'i', evidenceProvider: 'e', ownerVerified: true, evidenceDate: 'd' },
       },
     }
-    const basicVc = { id: 'basic-vc', credentialSubject: { id: 'did:zid:h', basicAgentCert: { agentName: 'u', agentPurpose: 'p' } } }
-    const STANDARD_VERIFIED = ['verifiedAgentCert.agentName', 'verifiedAgentCert.evidenceProvider', 'verifiedAgentCert.ownerVerified']
+    const basicVc = { id: 'basic-vc', credentialSubject: { id: 'did:zid:h', '(azw)BasicAgentCert': { agentName: 'u' } } }
+    const STANDARD_VERIFIED = ['(azw)VerifiedAgentCert.agentName', '(azw)VerifiedAgentCert.evidenceProvider', '(azw)VerifiedAgentCert.ownerVerified']
 
     it('reveals agentName, evidenceProvider and ownerVerified for the Verified Agent Cert, and says it was the default', async () => {
       const { deps } = makeDeps()
@@ -993,7 +1004,7 @@ describe('create_verification_qr', () => {
       const out = await createTools({ ...holding(deps, { templateId: VERIFIED, vc: verifiedVc }), createVerificationLink }).create_verification_qr({})
 
       expect(createVerificationLink).toHaveBeenCalledWith({ vc: verifiedVc, revealAttribute: STANDARD_VERIFIED, revealAll: undefined, expiryMinutes: undefined })
-      expect(out).toMatchObject({ revealedByDefault: true, credentialUsed: 'Verified AI Birthcert' })
+      expect(out).toMatchObject({ revealedByDefault: true, credentialUsed: 'Verified Agent Cert' })
     })
 
     it('reveals only the agent name for the Basic Agent Cert, and says what a Basic credential does not show', async () => {
@@ -1004,8 +1015,8 @@ describe('create_verification_qr', () => {
         message: string
       }
 
-      expect(createVerificationLink.mock.calls[0][0].revealAttribute).toEqual(['basicAgentCert.agentName'])
-      expect(out.message).toMatch(/Basic AI Birthcert/)
+      expect(createVerificationLink.mock.calls[0][0].revealAttribute).toEqual(['(azw)BasicAgentCert.agentName'])
+      expect(out.message).toMatch(/Basic Agent Cert/)
       expect(out.message).toMatch(/does not mean the owner was verified/)
     })
 
@@ -1034,10 +1045,10 @@ describe('create_verification_qr', () => {
       const createVerificationLink = vi.fn().mockResolvedValue(link)
 
       const out = await createTools({ ...holding(deps, { templateId: VERIFIED, vc: verifiedVc }), createVerificationLink }).create_verification_qr({
-        revealAttribute: ['verifiedAgentCert.ownerName'],
+        revealAttribute: ['(azw)VerifiedAgentCert.ownerDid'],
       })
 
-      expect(createVerificationLink.mock.calls[0][0].revealAttribute).toEqual(['verifiedAgentCert.ownerName'])
+      expect(createVerificationLink.mock.calls[0][0].revealAttribute).toEqual(['(azw)VerifiedAgentCert.ownerDid'])
       expect(out).not.toHaveProperty('revealedByDefault')
     })
 
@@ -1054,23 +1065,23 @@ describe('create_verification_qr', () => {
     it('reveals only the standard attributes the credential actually has', async () => {
       const { deps } = makeDeps()
       const createVerificationLink = vi.fn().mockResolvedValue(link)
-      const noProvider = { ...verifiedVc, credentialSubject: { id: 'did:zid:h', verifiedAgentCert: { agentName: 'a', ownerVerified: true, ownerName: 'n' } } }
+      const noProvider = { ...verifiedVc, credentialSubject: { id: 'did:zid:h', '(azw)VerifiedAgentCert': { agentName: 'a', ownerVerified: true, ownerDid: 'n' } } }
 
       await createTools({ ...holding(deps, { templateId: VERIFIED, vc: noProvider }), createVerificationLink }).create_verification_qr({})
 
-      expect(createVerificationLink.mock.calls[0][0].revealAttribute).toEqual(['verifiedAgentCert.agentName', 'verifiedAgentCert.ownerVerified'])
+      expect(createVerificationLink.mock.calls[0][0].revealAttribute).toEqual(['(azw)VerifiedAgentCert.agentName', '(azw)VerifiedAgentCert.ownerVerified'])
     })
 
     it('refuses, naming what the credential has, when none of the standard attributes are there', async () => {
       const { deps } = makeDeps()
       const createVerificationLink = vi.fn()
-      const odd = { id: 'odd', credentialSubject: { id: 'did:zid:h', verifiedAgentCert: { ownerName: 'n', dob: 'd' } } }
+      const odd = { id: 'odd', credentialSubject: { id: 'did:zid:h', '(azw)VerifiedAgentCert': { ownerDid: 'n', evidenceDate: 'd' } } }
 
       const out = await createTools({ ...holding(deps, { templateId: VERIFIED, vc: odd }), createVerificationLink }).create_verification_qr({})
 
       expect(out).toMatchObject({ created: false })
       expect((out as { reason: string }).reason).toMatch(/standard set/)
-      expect((out as { reason: string }).reason).toContain('verifiedAgentCert.ownerName')
+      expect((out as { reason: string }).reason).toContain('(azw)VerifiedAgentCert.ownerDid')
       expect(createVerificationLink).not.toHaveBeenCalled()
     })
 
@@ -1092,47 +1103,6 @@ describe('create_verification_qr', () => {
       })
 
       expect(createVerificationLink.mock.calls[0][0].revealAttribute).toBeUndefined()
-    })
-
-    // mainnet issues Agent Cert now; an AI Birthcert issued there earlier is still held and presented.
-    describe('on mainnet, with a legacy AI Birthcert still held', () => {
-      const LEGACY_MAINNET_VERIFIED = 'did:zid:2d8f9476809fe20de103c43438f738a122ef53665e0b615b7414bdf1f1b19b52'
-      const MAINNET_VERIFIED = 'did:zid:9496ff2191057a607ff9a05612f46db64938d77784b391d882693bfe337a0857'
-      const onMainnet = (deps: ReturnType<typeof makeDeps>['deps'], ...held: Held[]) => ({
-        ...deps,
-        cache: cacheOf(...held),
-        config: { ...deps.config, network: 'zetrix:mainnet', aiBirthcertVerifiedTemplateId: MAINNET_VERIFIED },
-      })
-      const mainnetVerifiedVc = {
-        id: 'verified-vc',
-        credentialSubject: {
-          id: 'did:zid:h',
-          verifiedAiBirthcert: { agentName: 'a', ownerName: 'n', ownerId: 'i', evidenceProvider: 'e', ownerVerified: true, dob: 'd' },
-        },
-      }
-      const mainnetBasicVc = { id: 'basic-vc', credentialSubject: { id: 'did:zid:h', aiBirthcert: { agentUsername: 'u', id: 'u' } } }
-
-      it('reveals the verifiedAiBirthcert standard set for the Verified AI Birthcert', async () => {
-        const { deps } = makeDeps()
-        const createVerificationLink = vi.fn().mockResolvedValue(link)
-
-        await createTools({ ...onMainnet(deps, { templateId: LEGACY_MAINNET_VERIFIED, vc: mainnetVerifiedVc }), createVerificationLink }).create_verification_qr({})
-
-        expect(createVerificationLink.mock.calls[0][0].revealAttribute).toEqual([
-          'verifiedAiBirthcert.agentName',
-          'verifiedAiBirthcert.evidenceProvider',
-          'verifiedAiBirthcert.ownerVerified',
-        ])
-      })
-
-      it('reveals only the agent username for the Basic AI Birthcert', async () => {
-        const { deps } = makeDeps()
-        const createVerificationLink = vi.fn().mockResolvedValue(link)
-
-        await createTools({ ...onMainnet(deps, { templateId: LEGACY_BASIC_MAINNET, vc: mainnetBasicVc }), createVerificationLink }).create_verification_qr({})
-
-        expect(createVerificationLink.mock.calls[0][0].revealAttribute).toEqual(['aiBirthcert.agentUsername'])
-      })
     })
   })
 
@@ -1284,7 +1254,7 @@ describe('create_verification_qr', () => {
       }).create_verification_qr({})
 
       expect(out).not.toHaveProperty('vcPassImagePaths')
-      expect(out).toMatchObject({ ...link, credentialUsed: 'Verified AI Birthcert', credentialKind: 'verified', revealedByDefault: true })
+      expect(out).toMatchObject({ ...link, credentialUsed: 'Verified Agent Cert', credentialKind: 'verified', revealedByDefault: true })
     })
 
     it('returns only the pages that still exist', async () => {
@@ -1306,7 +1276,7 @@ describe('create_verification_qr', () => {
 
       const out = await createTools({ ...holding(deps, { templateId: VERIFIED, vc: { id: 'verified-vc' } }), createVerificationLink }).create_verification_qr({})
 
-      expect(out).toMatchObject({ ...link, credentialUsed: 'Verified AI Birthcert', credentialKind: 'verified', revealedByDefault: true })
+      expect(out).toMatchObject({ ...link, credentialUsed: 'Verified Agent Cert', credentialKind: 'verified', revealedByDefault: true })
     })
 
     it('returns the pass design of the credential it presented, not of another one the wallet holds', async () => {
@@ -1386,7 +1356,7 @@ describe('create_verification_qr', () => {
     // Review R1-M1, through the tool, with the orchestrator's real text rather than a mocked result.
     describe('with the real result text, when the QR is missing or only an image', () => {
       // The real orchestrator checks that the credential has what it is asked to reveal.
-      const realVc = { id: 'verified-vc', credentialSubject: { verifiedAgentCert: { agentName: 'a', evidenceProvider: 'p', ownerVerified: 'true' } } }
+      const realVc = { id: 'verified-vc', credentialSubject: { '(azw)VerifiedAgentCert': { agentName: 'a', evidenceProvider: 'p', ownerVerified: 'true' } } }
       const realLink = (renderQr: () => Promise<Buffer>, saveQr?: () => Promise<string>) => (input: Parameters<typeof realCreateVerificationLink>[0]) =>
         realCreateVerificationLink(input, {
           mbi: {
@@ -1479,11 +1449,11 @@ describe('create_verification_qr', () => {
   })
 })
 
-// a loose name for the Verified AI Birthcert was priced, or issued, as the Basic one.
-describe('a loose Verified AI Birthcert name', () => {
+// Found in QA: a loose name for the Verified Agent Cert was priced, or issued, as the Basic one.
+describe('a loose Verified Agent Cert name', () => {
   const JMYR = 'ZTX3WeinXtt28YMyr4vUZ14ddTgEMGeuc1e6b'
 
-  it.each(['Verified AI Birthcert', 'verified birthcert'])('credential_preflight treats %s as the Verified one', async (name) => {
+  it.each(['Verified Agent Cert', 'Verified Agent Cert'])('credential_preflight treats %s as the Verified one', async (name) => {
     const { deps } = makeDeps()
     const request = vi.fn().mockResolvedValue({ quote: { asset: JMYR, maxAmountRequired: '1000000', gasModel: 'sponsored' } })
     const queryTokenBalance = vi.fn(async () => ({ token: 'JMYR', balance: '5000000', decimals: 6, display: '5 JMYR' }))
@@ -1491,21 +1461,21 @@ describe('a loose Verified AI Birthcert name', () => {
       ...deps,
       queryTokenBalance,
       paymentCaps: { [JMYR]: '5000000' },
-      verifyAiBirthcert: { request, check: vi.fn(), clearStuckReceipt: vi.fn() },
+      verifyAgentCert: { request, check: vi.fn(), clearStuckReceipt: vi.fn() },
     } as never)
     const out = (await tools.credential_preflight({ credential: name })) as unknown as Record<string, unknown>
     expect(request).toHaveBeenCalledWith(expect.objectContaining({ dryRun: true }))
-    expect(out.credential).toBe('verified_ai_birthcert')
+    expect(out.credential).toBe('verified_agent_cert')
   })
 
-  it('subscribe_and_issue refuses a Verified name, pays nothing, and points at request_ai_birthcert_verification', async () => {
+  it('subscribe_and_issue refuses a Verified name, pays nothing, and points at request_agent_cert_verification', async () => {
     const { deps, mbi } = makeDeps()
     const out = (await createTools(deps).subscribe_and_issue({ templateId: 'Verified AI Birthcert', attributes: { agentUsername: 'PMRBot' } })) as unknown as Record<
       string,
       unknown
     >
     expect(out.issued).toBe(false)
-    expect(String(out.reason)).toMatch(/request_ai_birthcert_verification/)
+    expect(String(out.reason)).toMatch(/request_agent_cert_verification/)
     expect(String(out.reason)).toMatch(/nothing was paid/i)
     expect(mbi.applyChallenge).not.toHaveBeenCalled()
   })
@@ -1513,12 +1483,12 @@ describe('a loose Verified AI Birthcert name', () => {
   // Review round 1 (MEDIUM): only the name was checked, so the Verified template's raw id went through to MBI with
   // owner fields the agent made up, and the result was cached where prove_identity looks for the Verified one.
   it('subscribe_and_issue refuses the Verified template by its raw id, sends nothing and caches nothing', async () => {
-    const VERIFIED_DID = 'did:zid:6275ce616055a44632c86aeea9176232fb24f9a6c6d4fe0cf7c3f5de97ad2da4'
+    const VERIFIED_DID = 'did:zid:e5632efa730f2ab9e9939c4f45d5a9fa7f401c9e5782510bc6435e1224b9b526'
     const { deps, mbi, pay } = makeDeps()
-    const cache = { get: vi.fn().mockResolvedValue(null), set: vi.fn(), list: vi.fn() }
+    const cache = { get: vi.fn().mockResolvedValue(null), set: vi.fn(), remove: vi.fn(), list: vi.fn() }
     const tools = createTools({
       ...deps,
-      config: { ...deps.config, aiBirthcertVerifiedTemplateId: VERIFIED_DID },
+      config: { ...deps.config, agentCertVerifiedTemplateId: VERIFIED_DID },
       subscribeDeps: { ...deps.subscribeDeps, cache },
     } as never)
 
@@ -1528,8 +1498,8 @@ describe('a loose Verified AI Birthcert name', () => {
     })) as unknown as Record<string, unknown>
 
     expect(out.issued).toBe(false)
-    expect(String(out.reason)).toMatch(/Verified AI Birthcert/)
-    expect(String(out.reason)).toMatch(/request_ai_birthcert_verification/)
+    expect(String(out.reason)).toMatch(/Verified Agent Cert/)
+    expect(String(out.reason)).toMatch(/request_agent_cert_verification/)
     expect(String(out.reason)).toMatch(/nothing was paid/i)
     expect(mbi.applyChallenge).not.toHaveBeenCalled()
     expect(pay).not.toHaveBeenCalled()
@@ -1543,21 +1513,21 @@ describe('a loose Verified AI Birthcert name', () => {
 `],
     ['leading whitespace', (d: string) => ` ${d}`],
   ])('subscribe_and_issue refuses the Verified template id with %s', async (_label, variant) => {
-    const VERIFIED_DID = 'did:zid:6275ce616055a44632c86aeea9176232fb24f9a6c6d4fe0cf7c3f5de97ad2da4'
+    const VERIFIED_DID = 'did:zid:e5632efa730f2ab9e9939c4f45d5a9fa7f401c9e5782510bc6435e1224b9b526'
     const { deps, mbi, pay } = makeDeps()
-    const tools = createTools({ ...deps, config: { ...deps.config, aiBirthcertVerifiedTemplateId: VERIFIED_DID } } as never)
+    const tools = createTools({ ...deps, config: { ...deps.config, agentCertVerifiedTemplateId: VERIFIED_DID } } as never)
 
     const out = (await tools.subscribe_and_issue({ templateId: variant(VERIFIED_DID), attributes: { agentUsername: 'PMRBot' } })) as unknown as Record<string, unknown>
 
     expect(out.issued).toBe(false)
-    expect(String(out.reason)).toMatch(/Verified AI Birthcert/)
+    expect(String(out.reason)).toMatch(/Verified Agent Cert/)
     expect(mbi.applyChallenge).not.toHaveBeenCalled()
     expect(pay).not.toHaveBeenCalled()
   })
 })
 
 // a name mixing Basic and Verified wording is asked about, never issued or priced as either.
-describe('an AI Birthcert name that mixes both kinds', () => {
+describe('an Agent Cert name that mixes both kinds', () => {
   const name = 'Verified basic AI Birthcert'
 
   it('subscribe_and_issue refuses it and pays nothing', async () => {
@@ -1575,7 +1545,7 @@ describe('an AI Birthcert name that mixes both kinds', () => {
     const out = (await createTools({
       ...deps,
       queryTokenBalance: vi.fn(),
-      verifyAiBirthcert: { request, check: vi.fn(), clearStuckReceipt: vi.fn() },
+      verifyAgentCert: { request, check: vi.fn(), clearStuckReceipt: vi.fn() },
     } as never).credential_preflight({ credential: name })) as unknown as Record<string, unknown>
     expect(request).not.toHaveBeenCalled()
     expect(out.ready).toBe(false)
@@ -1584,8 +1554,8 @@ describe('an AI Birthcert name that mixes both kinds', () => {
   })
 })
 
-// the price question names the credential, so a yes is to the kind the user meant.
-it('subscribe_and_issue names the Basic AI Birthcert in its price question', async () => {
+// Review R3: the price question names the credential, so a yes is to the kind the user meant.
+it('subscribe_and_issue names the Basic Agent Cert in its price question', async () => {
   const { deps, mbi } = makeDeps()
   ;(mbi as Record<string, unknown>).quote = vi.fn().mockResolvedValue({
     accepts: [{ asset: 'ZTX', maxAmountRequired: '1', payTo: 'ZTXp', extra: { paymentId: 'pid' } }],
@@ -1596,5 +1566,5 @@ it('subscribe_and_issue names the Basic AI Birthcert in its price question', asy
     unknown
   >
   expect(out.needsConfirmation).toBe(true)
-  expect(String(out.askUser)).toMatch(/Issuing this Basic AI Birthcert \(self-declared, not identity-verified\) costs/)
+  expect(String(out.askUser)).toMatch(/Issuing this Basic Agent Cert \(self-declared, not identity-verified\) costs/)
 })

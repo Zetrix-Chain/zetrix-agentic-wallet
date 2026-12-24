@@ -5,17 +5,17 @@
 // (src/__tests__/helpers/fake-avg.ts) and the runnable dummy (scripts/dummy-avg.mjs), so the two
 // cannot drift apart.
 
-/** The claims asked of a Verified Agent Cert, under the credential's `verifiedAgentCert` root, as the gateway reads it. */
+/** The claims asked of a Verified Agent Cert, under the credential's `(azw)VerifiedAgentCert` root, as the gateway reads it. */
 export const DUMMY_CLAIMS = ['agentName', 'ownerVerified']
 
 /** The testnet Verified Agent Cert template id. */
-export const TESTNET_VERIFIED_TEMPLATE_ID = 'did:zid:6275ce616055a44632c86aeea9176232fb24f9a6c6d4fe0cf7c3f5de97ad2da4'
+export const TESTNET_VERIFIED_TEMPLATE_ID = 'did:zid:e5632efa730f2ab9e9939c4f45d5a9fa7f401c9e5782510bc6435e1224b9b526'
 
 export const okCompat = (object) => ({ success: true, object })
 export const failCompat = (code, message) => ({ success: false, messages: [{ type: 'ERROR', code, message }] })
 
 export function buildQuery(templateId, claims = DUMMY_CLAIMS) {
-  return { credentials: [{ id: templateId, format: 'ldp_vc', claims: claims.map((c) => ({ path: ['verifiedAgentCert', c] })) }] }
+  return { credentials: [{ id: templateId, format: 'ldp_vc', claims: claims.map((c) => ({ path: ['(azw)VerifiedAgentCert', c] })) }] }
 }
 
 /** `GET /v1/presentation/{id}` */

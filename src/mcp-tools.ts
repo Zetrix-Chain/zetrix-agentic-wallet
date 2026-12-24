@@ -1,19 +1,20 @@
 /**
- * createTools — the 23 agent-facing tools.
+ * createTools — the 28 agent-facing tools.
  *
  * Pure wiring: each tool composes an orchestrator + config. The concrete deps
  * (X401Wallet, x402 payer, MBI + Wallet-BE sign/pay) are built in index.ts
  * and injected here, so the tools unit-test without live services.
  *
- *   wallet_status                       — holder DID/address/network + client-supplied held VCs
- *   prove_identity                      — x401 PROOF-REQUEST → PROOF-RESPONSE
+ *   wallet_status                       — holder DID/address/network, owner DID + client-supplied held VCs
+ *   prove_identity                      — x401 PROOF-REQUEST → PROOF-RESPONSE, version 1 (verifier) and 2 (service)
+ *   prepare_service_call                — free: the action id, and any Tier 0 proof still held, for a call to a listed service
  *   pay_and_fetch                       — x402 pay-per-use
  *   subscribe_and_issue                 — MBI VC issuance (pay → settle → VC)
  *   create_holder_account               — HSM onboarding: create the account if it doesn't exist yet
  *   get_template_schema                 — free read of a template's declared attribute schema
  *   query_contract                      — read-only contract/account query
- *   request_ai_birthcert_verification   — start a myid SSIVC Verified AI Birthcert session
- *   check_ai_birthcert_verification     — poll that session; advances a queued settlement; caches the VC once issued
+ *   request_agent_cert_verification   — start a myid SSIVC Verified Agent Cert session
+ *   check_agent_cert_verification     — poll that session; advances a queued settlement; caches the VC once issued
  *   clear_stuck_payment_receipt         — last-resort, confirmation-gated discard of a stuck payment receipt
  *   credential_preflight                — free readiness/price check before a paid issuance
  *   get_policy_template_schema          — free read of a POLICY template's declared vocabulary
@@ -27,16 +28,26 @@
  *   transfer_token                      — send native ZTX or any ZTP20 token to an address
  *   search_registry                     — free keyword search of the Zetrix Registry's listed services
  *   get_registry_entry                  — free read of one listed registry entry and its agent card
+ *   get_service_policy                  — free read of a listed service's tool permissions and the owner's current choices
+ *   set_service_policy                  — owner-confirmed change of those choices; issues a PolicyVC, free (two-step: summary, then confirmId)
+ *   get_agent_profile                   — the owner's local description of this agent (role, purpose, autonomy, ...)
+ *   set_agent_profile                   — owner-requested partial update of that profile; local only, never a credential
  */
 
-import { aiBirthcertChoice } from './orchestrator/birthcert-choice.js'
+import { agentCertChoice } from './orchestrator/agent-cert-choice.js'
+import type { CardPolicySnapshotStore } from './clients/card-policy-cache.js'
 import { access } from 'node:fs/promises'
 import type { X401Wallet } from 'x401-zetrix-client'
-import type { VcPresentInput } from './clients/mbi-vp-adapter.js'
+import type { PresentedCredential, VcPresentInput } from './clients/mbi-vp-adapter.js'
+import { chosenAlternative, requiredEntries, singleEntryQuery, type DcqlEntry } from './orchestrator/dcql-select.js'
 import { proveIdentity } from './orchestrator/prove.js'
-import { selectPresentableCredential } from './orchestrator/present-credential.js'
+import { selectPresentableCredential, selectPresentableCredentials } from './orchestrator/present-credential.js'
 import { ProveRefusal } from './orchestrator/prove-refusal.js'
-import { originOf, proofRequestTarget } from './x401-audience.js'
+import { isServiceProofRequest, prepareServiceCall, proveToService, readService, type PrepareServiceCallInput, type ServiceCallInput } from './orchestrator/prove-service.js'
+import { checkEndpoint, checkServiceCert } from './orchestrator/service-trust.js'
+import { createRegistryHosts } from './orchestrator/registry-hosts.js'
+import type { ServiceProofClient } from './service-proof-client.js'
+import { assertChallengeTargetsVerifier, challengeRequestId, verifierOrigin } from './x401-audience.js'
 import { isExpiredRequestError, PROOF_REQUEST_EXPIRED_MESSAGE, type AvgPresentationClient } from './clients/avg-presentation-client.js'
 import { consentIdFor, consentQuestion, disclosedClaims, displayServiceName, personalClaims, revealSetFor, withOwnerIdType } from './orchestrator/disclosure-consent.js'
 import { proofRevealList } from './orchestrator/default-claims.js'
@@ -50,14 +61,99 @@ import {
 import { payAndFetch, type PayFetch, type PayRequest } from './orchestrator/pay.js'
 import {
   checkSearchInput,
-  createServiceCardLookup,
   describeRegistryUnavailable,
   readRegistryEntry,
   searchRegistry,
   type HttpGet as RegistryHttpGet,
-  type ServiceCard,
-  type ServiceCardLookup,
 } from './clients/registry-client.js'
+import { PolicyVcStoreError, revokeOldVcIds, type PendingPolicyVcOp, type PolicyVcStore } from './clients/policy-vc-store.js'
+import { issuePolicyVc, runPendingPolicyVc, settleFailedRevokeOld, withServiceLock, type PolicyVcDeps, type PolicyVcOutcome, type PolicyVcRetryScheduler, policyVcExpiry } from './orchestrator/policy-vc.js'
+import { buildPolicyVcSubject, checkPolicyChoices, reviewPolicyVc, sameTerms, type CardPolicy, type ChoiceProblem, type HeldPolicyVc, type PolicyTier, type ToolChoice } from './card-policy.js'
+import { policyConfirmId, summarizePolicyChoices } from './orchestrator/policy-vc-summary.js'
+
+const SERVICE_POLICY_UNAVAILABLE_ERROR = 'Service policies are not available in this wallet.'
+
+/**
+ * The listed service whose card carries no readable tool permissions, so get_service_policy and set_service_policy say so
+ * rather than hand back the bare registry entry (which an agent could take as a successful change). A card policy that
+ * could not be read keeps its policyProblem.
+ */
+function servicePolicyNone(read: Record<string, unknown>): { found: true; id: string; name: string; serviceDid: string; policyProblem?: string } {
+  const entry = read.entry as { id: string; name: string; didZid: string }
+  return {
+    found: true,
+    id: entry.id,
+    name: entry.name,
+    serviceDid: entry.didZid,
+    ...(typeof read.policyProblem === 'string' ? { policyProblem: read.policyProblem } : {}),
+  }
+}
+
+/** What an owner is told about a PolicyVC change still waiting to be applied. */
+function describePendingPolicyVc(op: PendingPolicyVcOp): { op: PendingPolicyVcOp['op']; stage?: string; nextAt?: string; failed?: true; message: string } {
+  const stage = op.op === 'replace' ? { stage: op.stage } : {}
+  if (op.failed) {
+    let message: string
+    if (op.op === 'revoke_old') {
+      message = 'The new PolicyVC is in place. The old one could not be confirmed revoked after several tries and the wallet has stopped retrying.'
+    } else if (op.stage === 'revoking') {
+      message = 'The change was not applied, ask the owner to confirm again. The old PolicyVC could not be revoked, so it still applies.'
+    } else {
+      message = `${op.oldVcId ? 'The old PolicyVC was already revoked and' : 'The'} new PolicyVC could not be issued, so no PolicyVC is in force now. Ask the owner to confirm the settings again.`
+    }
+    return { op: op.op, ...stage, failed: true, message }
+  }
+  const message =
+    op.op === 'revoke_old'
+      ? 'The new PolicyVC is in place. The old one is still being revoked and the wallet will keep retrying.'
+      : op.stage === 'revoking'
+        ? 'The old PolicyVC is being revoked before the new one is issued. It still applies until then; the wallet will keep retrying.'
+        : 'The new PolicyVC has not been issued yet. The wallet will keep retrying.'
+  return { op: op.op, ...stage, nextAt: op.nextAt, message }
+}
+
+/** What the owner is told about the result of issuing a PolicyVC, in plain words, one per outcome. */
+/** `old`: whether a PolicyVC was held when issuing began, and whether it had been revoked by the time it stopped. */
+function policyVcOutcomeMessage(outcome: PolicyVcOutcome, old: { held: boolean; revoked: boolean }): string {
+  switch (outcome.status) {
+    case 'issued':
+      return outcome.revokedVcId
+        ? 'The new PolicyVC is issued and the old one is revoked. The service uses the new choices now.'
+        : 'The PolicyVC is issued. The service uses these choices now.'
+    case 'revoke_pending':
+      return 'The old PolicyVC could not be revoked yet, so it still applies and nothing new was issued. The wallet will keep retrying.'
+    case 'issue_pending':
+      return 'The old PolicyVC is revoked, but the new one is not issued yet, so the service cannot be used until the new one is issued. The wallet will keep retrying.'
+    case 'revoked':
+      return 'The old PolicyVC is revoked.'
+    case 'failed':
+      return outcome.stage === 'revoking'
+        ? 'The old PolicyVC could not be revoked, so it still applies and nothing was changed. Ask the owner to confirm again.'
+        : 'The new PolicyVC could not be issued. Ask the owner to confirm again.'
+    case 'refused_paid':
+      if (old.revoked) return 'The new PolicyVC would have cost money, so nothing was paid. The old PolicyVC was already revoked, so no PolicyVC is held now.'
+      return old.held
+        ? 'The new PolicyVC would have cost money, so nothing was paid and nothing was changed. The old PolicyVC still applies.'
+        : 'The new PolicyVC would have cost money, so nothing was paid and none was issued.'
+  }
+}
+
+function describeChoiceProblem(p: ChoiceProblem): string {
+  switch (p.kind) {
+    case 'unknown_tool':
+      return `${p.tool} is not a tool of this service.`
+    case 'recovery_tool':
+      return `${p.tool} is an owner-only recovery tool and cannot be set.`
+    case 'duplicate_tool':
+      return `${p.tool} is listed more than once.`
+    case 'missing_setting':
+      return `${p.tool} is enabled but these settings are missing: ${p.keys.join(', ')}.`
+    case 'extra_setting':
+      return `${p.tool} has settings the service does not define: ${p.keys.join(', ')}.`
+    case 'invalid_value':
+      return `${p.tool}: the value for ${p.key} is not acceptable.`
+  }
+}
 
 const REGISTRY_NOT_CONFIGURED_ERROR = 'The Zetrix Registry is not configured for this wallet, so services cannot be searched.'
 
@@ -70,6 +166,7 @@ import { subscribeAndIssue, type SubscribeDeps, type SubscribeOpts, type Subscri
 import type { TokenBalanceResult } from './clients/token-balance-client.js'
 import { createHolderAccount, type CreateAccount, type CreateHolderAccountInput, type ExistingAccount } from './orchestrator/onboard.js'
 import type { CheckActivationStatus } from './orchestrator/wait-for-activation.js'
+import { IdentityPairStoreError, type IdentityPairStore } from './clients/identity-pair-store.js'
 import { type VcCacheStore, isVcValid } from './clients/vc-cache.js'
 import {
   resolveTemplateAlias,
@@ -77,25 +174,25 @@ import {
   validateTemplateAttributes,
   derivedAttributeKeys,
   resolvePassDesignId,
-  isVerifiedAiBirthcertName,
-  aiBirthcertKindOfName,
+  isVerifiedAgentCertName,
+  agentCertKindOfName,
 } from './template-aliases.js'
 
 /**
- * A name that mixes Basic and Verified wording. Guessing either
+ * A name that mixes Basic and Verified wording ("Verified Agent Cert, not the basic one"). Guessing either
  * kind could issue the wrong credential, so it is asked about, with nothing priced, signed or paid.
  */
-function unclearBirthcertKind(name: string): string {
+function unclearAgentCertKind(name: string): string {
   return (
-    `"${name}" does not say clearly which AI Birthcert it means: it has both Basic and Verified wording. Ask the user ` +
-    `whether they want the Basic (self-declared) one or the Verified (MyDigital ID) one, then use "AI Birthcert" or ` +
-    `"verified_ai_birthcert".`
+    `"${name}" does not say clearly which Agent Cert it means: it has both Basic and Verified wording. Ask the user ` +
+    `whether they want the Basic (self-declared) one or the Verified (owner identity checked) one, then use "Agent Cert" or ` +
+    `"verified_agent_cert".`
   )
 }
 
 /** subscribe_and_issue's answer to an unclear name: nothing priced, signed or paid. */
-function unclearBirthcertIssue(name: string): SubscribeResult {
-  return { issued: false, reason: `${unclearBirthcertKind(name)} Nothing was paid.`, nextStep: 'follow_message' }
+function unclearAgentCertIssue(name: string): SubscribeResult {
+  return { issued: false, reason: `${unclearAgentCertKind(name)} Nothing was paid.`, nextStep: 'follow_message' }
 }
 
 /** credential_preflight's answer to a missing or non-string `credential`: a blocker, nothing priced. */
@@ -111,19 +208,19 @@ function invalidPreflightInput(credential: unknown, blocker: string): PreflightR
 }
 
 /** credential_preflight's answer to an unclear name: a blocker, nothing priced. */
-function unclearBirthcertPreflight(name: string): PreflightResult {
-  return { credential: name, ready: false, balances: [], blockers: [unclearBirthcertKind(name)], notChecked: [], nextStep: 'resolve_blockers' }
+function unclearAgentCertPreflight(name: string): PreflightResult {
+  return { credential: name, ready: false, balances: [], blockers: [unclearAgentCertKind(name)], notChecked: [], nextStep: 'resolve_blockers' }
 }
 import type { ContractQueryInput, ContractQueryResult } from './clients/contract-query-client.js'
 import type {
-  RequestAiBirthcertVerificationInput,
+  RequestAgentCertVerificationInput,
   RequestVerificationResult,
   CheckVerificationResult,
   ClearStuckPaymentReceiptInput,
   ClearStuckPaymentReceiptResult,
-} from './orchestrator/verify-ai-birthcert.js'
+} from './orchestrator/verify-agent-cert.js'
 import { missingNameInput, PREFLIGHT_CREDENTIAL_ACCEPTS, TEMPLATE_ID_ACCEPTS } from './required-input.js'
-import { credentialPreflight, VERIFIED_AI_BIRTHCERT, type PreflightInput, type PreflightResult } from './orchestrator/preflight.js'
+import { credentialPreflight, isVerifiedAgentCertCredential, VERIFIED_AGENT_CERT, type PreflightInput, type PreflightResult } from './orchestrator/preflight.js'
 import { isSponsored } from './accept-selection.js'
 import type { ContractQuery } from './clients/token-info-client.js'
 import {
@@ -152,8 +249,14 @@ import {
 import { transferToken, type TransferDeps, type TransferOpts } from './orchestrator/transfer.js'
 import { describeAttributes, type VerificationLinkInput, type VerificationLinkResult } from './orchestrator/verification-qr.js'
 import { defaultRevealFor, type VerifiableCredentialKind } from './default-reveal.js'
-import { legacyIssuanceRefusal, legacyTemplateIdsFor } from './agent-cert-templates.js'
+import { AI_BIRTHCERT_RETIRED, isLegacyAiBirthcert, legacyIssuanceRefusal } from './agent-cert-templates.js'
+import { findHeldAiBirthcert } from './retired-ai-birthcert.js'
 import { revealablePaths, unresolvedRevealPaths } from './clients/mbi-vp-adapter.js'
+import { applyProfileUpdate, type AgentProfileStore, type AgentProfileUpdate } from './clients/agent-profile-store.js'
+import { revokeCredentialTool, type RevokeCredentialInput } from './orchestrator/revoke-credential.js'
+import type { PolicyVcCascade } from './orchestrator/policy-vc-cascade.js'
+
+const AGENT_PROFILE_UNAVAILABLE_ERROR = 'The agent profile is not available in this wallet.'
 
 /** The most credentials wallet_status asks MBI about in one call; a longer client-supplied list is not checked past this. */
 const MAX_STATUS_CHECKS = 10
@@ -165,32 +268,45 @@ export interface ToolDeps {
     network: string
     /** This wallet's own public key in Zetrix's encoded form (`b001...`), for wallet_status. Absent when unknown. */
     publicKey?: string
+    /** The DID of the owner this agent acts for, for wallet_status. Absent when its stored file cannot be read. */
+    ownerDid?: string
+    /** Why there is no ownerDid, when its stored file cannot be read. */
+    ownerDidUnavailable?: string
     /** Policy Registry address; undefined where the policy contracts are not deployed. */
     policyRegistryAddress?: string
     /** Policy Template address, for the id-only lookup the Registry does not proxy. */
     policyTemplateAddress?: string
     /** The publisher whose templates are offered when the caller names none; see Config. */
     policyTemplatePublisher?: string
-    /** The Verified AI Birthcert's templateId; undefined on a network where it is not confirmed. create_verification_qr prefers a credential of this template. */
-    aiBirthcertVerifiedTemplateId?: string
-    /**
-     * The optional AVG pin: AVG_BASE_URL (else OID4VP_BASE_URL) as the operator set it, never the network default. When set,
-     * prove_identity accepts only a proof request naming this AVG, and the registry check still applies. Unset: the AVG the
-     * proof request names, accepted only when it is the AVG on the service's registry card.
-     */
-    verifierPin?: string
+    /** The Verified Agent Cert's templateId; undefined on a network where it is not confirmed. create_verification_qr prefers a credential of this template. */
+    agentCertVerifiedTemplateId?: string
+    /** The verifier prove_identity presents to (the verification gateway when configured); unset means the network default. */
+    oid4vpBaseUrl?: string
   }
+  /** Builds a per-request X401Wallet bound to the client-supplied VC. */
+  makeWallet: (present: VcPresentInput) => X401Wallet
+  /** Template ids prove_identity may present when a verifier's query requires them; defaults to the Verified Agent Cert alone. */
+  presentableTemplateIds?: readonly string[]
   /**
-   * Builds a per-request X401Wallet bound to the client-supplied VC, presenting to `verifierBaseUrl`: the AVG the proof request
-   * names, after it has been checked against the service's registry card. Its origin is the VP audience.
+   * Reads what a proof request asks for (claims, service name) before any proof is built, and cancels one the owner refused.
+   * Wired in production whenever the verifier address resolves; without it prove_identity cannot ask the owner and presents as before.
    */
-  makeWallet: (present: VcPresentInput, verifierBaseUrl: string) => X401Wallet
+  avgPresentation?: AvgPresentationClient
+  /** Answers x401 version 2 challenges and keeps the Tier 0 proofs. One per process. Absent: version 2 is refused. */
+  serviceProof?: ServiceProofClient
+  /** The cert and Identity VC of each owner check, read for version 2. */
+  identityPairs?: IdentityPairStore
   /**
-   * The client for the AVG at a base URL: reads what a proof request asks for (claims, service did:zid and name) before any proof
-   * is built, and cancels one the owner refused. Wired in production; without it prove_identity refuses (it cannot check the AVG
-   * or ask the owner).
+   * The expiry reminders due now that were not given before (see expiry-reminders.ts), returned by wallet_status. Each call
+   * records what it returns as given. Absent: wallet_status gives none.
    */
-  avgPresentationFor?: (baseUrl: string) => AvgPresentationClient
+  expiryReminders?: () => Promise<import('./expiry-reminders.js').ExpiryReminder[]>
+  /** revoke_credential: revokes one VC id at its issuer (SSIVC). Absent: the tool says revoking is not available here. */
+  revokeVc?: (vcId: string) => Promise<void>
+  /** revoke_credential: the issuer's revoke status (MBI), asked only after a revoke call failed. */
+  vcRevoked?: (vcId: string) => Promise<boolean>
+  /** revoke_credential: PolicyVCs follow a revoked Verified Agent Cert. Absent: the daily check catches it later. */
+  policyVcCascade?: Pick<PolicyVcCascade, 'afterCredentialRevoked'>
   payer: PayFetch
   subscribeDeps: SubscribeDeps
   /** Optional chain-balance reader (e.g. via the connected zetrix-testnet MCP). */
@@ -213,12 +329,14 @@ export interface ToolDeps {
   chainQuery: ContractQuery
   /** Read-only contract/account query, backing the query_contract tool. */
   queryContract: (input: ContractQueryInput) => Promise<ContractQueryResult>
-  /**
-   * The Zetrix Registry, backing search_registry, get_registry_entry and prove_identity's AVG check (a service card by did:zid,
-   * cached for `cardCacheTtlMs`, a minute by default). Absent: the two search tools report it is not configured, and
-   * prove_identity refuses with REGISTRY_UNAVAILABLE.
-   */
-  registry?: { baseUrl: string; get: RegistryHttpGet; timeoutMs?: number; cardCacheTtlMs?: number; now?: () => number }
+  /** This wallet's agent profile (role, purpose, autonomy, ...), backing get_agent_profile and set_agent_profile. Absent: both report it is unavailable. */
+  agentProfile?: AgentProfileStore
+  /** The Zetrix Registry, backing search_registry and get_registry_entry. Absent: both report it is not configured. */
+  registry?: { baseUrl: string; get: RegistryHttpGet; timeoutMs?: number }
+  /** Each service card policy get_registry_entry reads, kept per version for the PolicyVC review (BR-17). Absent: not kept. */
+  cardPolicySnapshots?: CardPolicySnapshotStore
+  /** The owner's PolicyVC for a service: its record store, the issue/revoke dependencies, and the retry scheduler. Absent: get_service_policy reports it is not available. */
+  policyVc?: { store: PolicyVcStore; ops: PolicyVcDeps; scheduler: PolicyVcRetryScheduler }
   /**
    * Deps for the transfer_token tool. Optional: omit to leave the server unable to move funds at
    * all, which is the safe default for a deployment that only needs identity + x402.
@@ -284,7 +402,7 @@ export interface ToolDeps {
    */
   findHeldCredential?: (credential: string) => Promise<import('./orchestrator/preflight.js').HeldCredential | undefined>
   /**
-   * Drives myid's SSIVC AI Birthcert session API. Optional in this type only so tests can omit
+   * Drives myid's SSIVC Agent Cert session API. Optional in this type only so tests can omit
    * it — index.ts always wires it in practice; there is no config gate. Session creation is
    * x402-payment-gated (self-pay, capped by MAX_PAYMENT_AMOUNT), not bearer-token-gated.
    */
@@ -299,8 +417,8 @@ export interface ToolDeps {
    * ever warns: it never throws and a failed check is `unknown`, so a presentation is never blocked by it.
    */
   credentialStatus?: CredentialStatusChecker
-  verifyAiBirthcert?: {
-    request: (input: RequestAiBirthcertVerificationInput) => Promise<RequestVerificationResult>
+  verifyAgentCert?: {
+    request: (input: RequestAgentCertVerificationInput) => Promise<RequestVerificationResult>
     check: () => Promise<CheckVerificationResult>
     clearStuckReceipt: (input: ClearStuckPaymentReceiptInput) => Promise<ClearStuckPaymentReceiptResult>
     /** An earlier payment the next request would reuse, for credential_preflight. Optional so tests can omit it. */
@@ -324,7 +442,8 @@ export interface WalletStatusInput {
   tokens?: string[]
 }
 
-export interface ProveIdentityInput {
+/** `service`, `tool`, `actionId`, `amount` and `destination` (ServiceCallInput) describe the call, and are read for version 2 only. */
+export interface ProveIdentityInput extends ServiceCallInput {
   proofRequest: string
   /** Client-held VC to present. Omit to use the single valid cached VC, if there is exactly one. */
   vc?: unknown
@@ -360,63 +479,23 @@ async function loadValidCachedCredentials(cache?: VcCacheStore) {
   return all.filter((entry) => isVcValid(entry))
 }
 
-/** Shared by both AI Birthcert verification tools when verifyAiBirthcert isn't wired (see ToolDeps) — the live wallet (index.ts) wires it whenever SSIVC_BASE_URL resolves, which is always: both networks have a built-in default. */
-const AI_BIRTHCERT_NOT_CONFIGURED_ERROR =
-  'AI Birthcert verification is not configured on this wallet: verifyAiBirthcert was not wired at all, ' +
+/** Shared by both Agent Cert verification tools when verifyAgentCert isn't wired (see ToolDeps) — the live wallet (index.ts) wires it whenever SSIVC_BASE_URL resolves, which is always: both networks have a built-in default. */
+const AGENT_CERT_NOT_CONFIGURED_ERROR =
+  'Agent Cert verification is not configured on this wallet: verifyAgentCert was not wired at all, ' +
   'which the live wallet never does (both networks have a built-in SSIVC host).'
 
-/**
- * The trust step of prove_identity: the service's registry card, returned only when it names `avgOrigin`, the AVG the
- * proof request named and the definition was read from. Every other outcome is a refusal, and none of them guesses an address.
- */
-async function trustedServiceCard(
-  lookup: ((didZid: string) => Promise<ServiceCardLookup>) | undefined,
-  avgOrigin: string,
-  serviceDid: string | undefined,
-): Promise<ServiceCard> {
-  const tail = 'Nothing was presented. Tell the user; do not retry.'
-  if (!lookup) {
-    throw new ProveRefusal('REGISTRY_UNAVAILABLE', `The Zetrix Registry is not configured for this wallet, so the verifier cannot be checked. ${tail}`)
-  }
-  if (serviceDid === undefined) {
-    throw new ProveRefusal('SERVICE_NOT_LISTED', `The verifier at ${avgOrigin} did not say which service sent this proof request, so it cannot be checked in the Zetrix Registry. ${tail}`)
-  }
-  const read = await lookup(serviceDid)
-  if (!read.available) {
-    throw new ProveRefusal(
-      'REGISTRY_UNAVAILABLE',
-      `The Zetrix Registry could not be read (${read.detail}), so the verifier cannot be checked. Nothing was presented and no verifier address was guessed. Try again later.`,
-    )
-  }
-  if (!read.found) {
-    const why = read.reason === 'not_active' ? `is not listed (${read.listingState})` : 'is not in the Zetrix Registry'
-    throw new ProveRefusal('SERVICE_NOT_LISTED', `The service that sent this proof request ${why}. ${tail}`)
-  }
-  const service = displayServiceName(read.card.name)
-  if (read.card.avgOrigin === null) {
-    throw new ProveRefusal('SERVICE_NOT_LISTED', `The Zetrix Registry card for ${service} names no verification gateway. ${tail}`)
-  }
-  if (read.card.avgOrigin !== avgOrigin) {
-    throw new ProveRefusal(
-      'UNTRUSTED_VERIFIER',
-      `This proof request asks for a proof to be sent to ${avgOrigin}, but the Zetrix Registry lists ${read.card.avgOrigin} as the verifier for ${service}. ${tail}`,
-    )
-  }
-  return read.card
-}
-
 export function createTools(deps: ToolDeps) {
-  // prove_identity's registry check, with its short card cache, built once so the cache outlives a single call.
-  const lookupServiceCard = deps.registry
-    ? createServiceCardLookup({
-        baseUrl: deps.registry.baseUrl,
-        get: deps.registry.get,
-        timeoutMs: deps.registry.timeoutMs,
-        ttlMs: deps.registry.cardCacheTtlMs,
-        now: deps.registry.now,
-        network: deps.config.network,
-      })
-    : undefined
+  const serviceProofDeps = {
+    config: deps.config,
+    registry: deps.registry,
+    serviceProof: deps.serviceProof,
+    identityPairs: deps.identityPairs,
+    cache: deps.cache,
+    policyVcs: deps.policyVc?.store,
+    credentialStatus: deps.credentialStatus,
+  }
+  // The hosts of the Registry services read so far, so pay_and_fetch can refuse one of them without `service`.
+  const registryHosts = createRegistryHosts()
   // Named rather than returned inline so credential_preflight can reuse get_template_schema's
   // template resolution and chain read rather than re-implementing them.
   const tools = {
@@ -440,13 +519,18 @@ export function createTools(deps: ToolDeps) {
             credentials.slice(0, MAX_STATUS_CHECKS).map(async (vc) => ({ id: credentialId(vc), ...statusForResult(await deps.credentialStatus!(vc), false) })),
           )
         : undefined
+      // Never throws (see expiry-reminders.ts), so this cannot fail wallet_status either.
+      const expiryReminders = deps.expiryReminders ? await deps.expiryReminders() : []
       return {
         holderDid: deps.config.holderDid,
         zetrixAddress: deps.config.zetrixAddress,
         network: deps.config.network,
         ...(deps.config.publicKey ? { publicKey: deps.config.publicKey } : {}),
+        ...(deps.config.ownerDid ? { ownerDid: deps.config.ownerDid } : {}),
+        ...(deps.config.ownerDidUnavailable ? { ownerDidUnavailable: deps.config.ownerDidUnavailable } : {}),
         credentials,
         ...(credentialStatus !== undefined && credentialStatus.length > 0 ? { credentialStatus } : {}),
+        ...(expiryReminders.length > 0 ? { expiryReminders } : {}),
         ...(balances !== undefined ? { balances } : {}),
         ...(tokenBalance !== undefined ? { tokenBalance } : {}),
         ...(tokenBalances !== undefined ? { tokenBalances } : {}),
@@ -454,113 +538,133 @@ export function createTools(deps: ToolDeps) {
     },
 
     async prove_identity(input: ProveIdentityInput) {
-      // 1. The AVG the proof request names, read from the header (only its form is checked here: INVALID_PROOF_REQUEST, which
-      //    includes a private or link-local IP literal, and a loopback host on mainnet, so the preview below never reaches one).
-      //    With a pin configured, no other AVG is even contacted.
-      const target = proofRequestTarget(input.proofRequest, deps.config.network)
-      if (deps.config.verifierPin !== undefined && originOf(deps.config.verifierPin) !== target.avgOrigin) {
-        throw new ProveRefusal(
-          'UNTRUSTED_VERIFIER',
-          `This proof request asks for a proof to be sent to ${target.avgOrigin}, but this wallet is pinned to another verifier. ` +
-            'Nothing was presented. Tell the user; do not retry.',
-        )
-      }
+      // The header says which version it is. Version 2 is answered at the service, so nothing below applies to it.
+      if (isServiceProofRequest(input.proofRequest)) return proveToService(serviceProofDeps, input)
 
-      // 2. Only the Verified AI Birthcert is presented, from the cache or as passed; never a Basic one, never an expired one.
-      const verifiedTemplateId = deps.config.aiBirthcertVerifiedTemplateId
+      // 1. The challenge must be aimed at the verifier in this wallet's own config. The origin is always resolvable once the
+      //    client derives its network default; if it ever is not, the client's own same-origin submit check still applies.
+      const origin = verifierOrigin(deps.config)
+      if (origin !== undefined) assertChallengeTargetsVerifier(input.proofRequest, origin)
+
+      // 2. Only credentials this wallet may present are used (today the Verified Agent Cert), from the cache or as passed; never
+      //    a Basic one, never an expired one. The verifier's request is read first, since its query says which are required.
+      //    Fail closed: without a way to read the request first, nothing is presented.
+      const verifiedTemplateId = deps.config.agentCertVerifiedTemplateId
       if (input.vc === undefined && verifiedTemplateId === undefined) {
-        throw new ProveRefusal('CREDENTIAL_NOT_HELD', 'No Verified AI Birthcert template is configured for this network, so no credential can be presented.')
+        throw new ProveRefusal('CREDENTIAL_NOT_HELD', 'No Verified Agent Cert template is configured for this network, so no credential can be presented.')
       }
+      if (!deps.avgPresentation) {
+        throw new Error('prove_identity cannot read the proof request at the verifier, so it cannot ask the owner first. Nothing was presented.')
+      }
+      const requestId = challengeRequestId(input.proofRequest)
+      const preview = await deps.avgPresentation.preview(requestId)
+      const service = displayServiceName(preview.serviceName)
       // No cache configured: nothing is held, so only an explicitly passed credential can be presented.
-      const cache = deps.cache ?? { get: async () => null, set: async () => {}, list: async () => [] }
-      // A Verified AI Birthcert issued on mainnet before Agent Cert is still presentable, found after the current template.
-      const { vc } = await selectPresentableCredential({
-        cache,
-        verifiedTemplateId: verifiedTemplateId ?? '',
-        explicitVc: input.vc,
-        alsoTemplateIds: legacyTemplateIdsFor('verified', deps.config.network),
-      })
-
-      // 3. The AVG must be the one on the service's registry card. The definition is read from the AVG the request named
-      //    (a harmless GET: it carries the service's did:zid, which the header does not), the service is looked up in the registry
-      //    by that did:zid, and the request is refused unless the card names this AVG. All before the revocation check, the
-      //    owner's question or any VP. Fail closed: without a way to read the request, nothing is presented.
-      if (!deps.avgPresentationFor) {
-        throw new Error('prove_identity cannot read the proof request at the verifier, so it cannot ask the owner first or check the verifier. Nothing was presented.')
-      }
-      const avg = deps.avgPresentationFor(target.avgBaseUrl)
-      const preview = await avg.preview(target.requestId)
-      const serviceCard = await trustedServiceCard(lookupServiceCard, target.avgOrigin, preview.serviceDid)
-
-      // 4. Revocation is checked before presenting: a revoked credential is refused. An unknown answer (MBI slow or down) is a
-      //    warning and the proof is still made, since the verifier checks revocation on chain itself and refuses if unsure.
-      const status = deps.credentialStatus ? await deps.credentialStatus(vc) : undefined
-      if (status?.state === 'revoked') {
-        throw new ProveRefusal(
-          'CREDENTIAL_REVOKED',
-          'The issuer has revoked this Verified AI Birthcert, so it was not presented. Tell the owner; a new one must be issued with subscribe_and_issue.',
-        )
+      const cache = deps.cache ?? { get: async () => null, set: async () => {}, list: async () => [], remove: async () => {} }
+      // DCQL ids are verifier-chosen, so a query requiring at most one entry is answered exactly as before (the Verified credential,
+      // entry id ignored). Only when two or more are required are ids matched strictly against the templates this wallet may present.
+      const requiredCount = requiredEntries(preview.credentialQuery, () => true)
+      const required = 'entries' in requiredCount ? requiredCount.entries.length : 0
+      const selected: Array<{ queryId?: string; entry?: DcqlEntry; vc: unknown }> =
+        required > 1
+          ? await selectPresentableCredentials({
+              cache,
+              verifiedTemplateId: verifiedTemplateId ?? '',
+              // The Verified template is always presentable; the host's list is added to it.
+              presentableTemplateIds: [
+                ...new Set([verifiedTemplateId, ...(deps.presentableTemplateIds ?? [])].filter((id): id is string => !!id)),
+              ],
+              credentialQuery: preview.credentialQuery,
+              explicitVc: input.vc,
+            })
+          : await (async () => {
+              const { vc } = await selectPresentableCredential({ cache, verifiedTemplateId: verifiedTemplateId ?? '', explicitVc: input.vc })
+              // "Either A or B": only the alternative presented is revealed, never the claims of the others.
+              const entry = chosenAlternative(preview.credentialQuery, vc, verifiedTemplateId ? [verifiedTemplateId] : [])
+              return [{ vc, ...(entry ? { entry } : {}) }]
+            })()
+      const several = selected.length > 1
+      if (several && input.revealAttribute !== undefined) {
+        throw new ProveRefusal('INVALID_PROOF_REQUEST', `revealAttribute names the claims of one credential; this request asks for ${selected.length}. Nothing was presented.`)
       }
 
-      // 5. The owner is asked before any personal claim is shared, about the request read in step 3 and the service as the
-      //    registry card names it. The default claims go without asking, anything else waits for a yes bound to this request.
-      //    A no stops here.
-      let revealAttribute: string[]
-      {
-        const requestId = target.requestId
-        const service = displayServiceName(serviceCard.name)
+      // 3. Revocation is checked for every credential before presenting: a revoked one is refused. An unknown answer (MBI slow or
+      //    down) is a warning and the proof is still made, since the verifier checks revocation on chain itself and refuses if unsure.
+      const statuses = []
+      for (const c of selected) {
+        const st = deps.credentialStatus ? await deps.credentialStatus(c.vc) : undefined
+        if (st?.state === 'revoked') {
+          throw new ProveRefusal(
+            'CREDENTIAL_REVOKED',
+            `The issuer has revoked ${several ? `the credential for template ${c.queryId}` : 'this Verified Agent Cert'}, so it was not presented. Tell the owner; a new one must be issued with subscribe_and_issue.`,
+          )
+        }
+        statuses.push(st)
+      }
+      // One credential's status is returned as today; with several, the first non-active one (else the first).
+      const status = statuses.find((st) => st !== undefined && st.state !== 'active') ?? statuses[0]
+
+      // 4. The owner is asked before any personal claim is shared, once for the whole request. The default claims go without
+      //    asking, anything else waits for a yes bound to this request. A no stops here. With several credentials each claim is
+      //    shown and bound as "<queryId>: <path>", so the same claim in two credentials is asked about twice.
+      const presented: PresentedCredential[] = []
+      const disclosed: string[] = []
+      const personal: string[] = []
+      for (const c of selected) {
+        // Each credential with an entry (several, or the chosen one of "either A or B") is reduced to that entry so the
+        // per-credential helpers below stay unchanged; one credential with no alternatives keeps the verifier's query.
+        const credentialQuery = c.entry ? singleEntryQuery(c.entry) : preview.credentialQuery
         // Never an empty list, which MBI reads as "reveal all": a query naming no claims gets the credential's default claims.
         const revealOpts = {
-          credentialQuery: preview.credentialQuery,
-          vc,
-          revealAttribute: proofRevealList({ credentialQuery: preview.credentialQuery, vc, revealAttribute: input.revealAttribute, network: deps.config.network }),
+          credentialQuery,
+          vc: c.vc,
+          revealAttribute: proofRevealList({ credentialQuery, vc: c.vc, revealAttribute: input.revealAttribute, network: deps.config.network }),
           network: deps.config.network,
         }
         // Built from this preview and passed to the wallet as is, so the proof reveals exactly what the owner was asked about
         // even if the x401 client's own fetch of the request were to come back different.
-        revealAttribute = revealSetFor(revealOpts)
-        const disclosed = disclosedClaims(revealOpts)
-        const personal = personalClaims(disclosed)
+        presented.push({ queryId: c.queryId ?? '', vc: c.vc, revealAttribute: revealSetFor(revealOpts) })
+        const d = disclosedClaims(revealOpts)
+        const p = personalClaims(d)
+        const label = (path: string) => (several ? `${c.queryId}: ${path}` : path)
+        disclosed.push(...d.filter((path) => !p.includes(path)).map(label))
+        personal.push(...p.map(label))
+      }
 
-        if (input.ownerConsent?.approved === false) {
-          const cancelled = await avg.abort(requestId, preview.state)
-          throw new ProveRefusal(
-            'DISCLOSURE_DECLINED',
-            `The owner declined to share these details with ${service}, so no proof was made. ` +
-              (cancelled ? 'The request was cancelled at the verifier. ' : 'The verifier could not be told; the request will expire on its own. ') +
-              'Tell the service DISCLOSURE_DECLINED.',
-          )
-        }
+      if (input.ownerConsent?.approved === false) {
+        const cancelled = await deps.avgPresentation.abort(requestId, preview.state)
+        throw new ProveRefusal(
+          'DISCLOSURE_DECLINED',
+          `The owner declined to share these details with ${service}, so no proof was made. ` +
+            (cancelled ? 'The request was cancelled at the verifier. ' : 'The verifier could not be told; the request will expire on its own. ') +
+            'Tell the service DISCLOSURE_DECLINED.',
+        )
+      }
 
-        if (personal.length > 0) {
-          const consentId = consentIdFor(requestId, service, personal)
-          if (input.ownerConsent?.approved !== true || input.ownerConsent.consentId !== consentId) {
-            const result: OwnerConsentRequired = {
-              status: 'OWNER_CONSENT_REQUIRED',
-              service,
-              question: consentQuestion(service, personal),
-              consentId,
-              personalClaims: personal,
-              sharedWithoutAsking: disclosed.filter((c) => !personal.includes(c)),
-              next:
-                'Nothing was shared. Ask the owner the question above in chat, word for word, and wait for their answer; do not answer for them. ' +
-                'Then call prove_identity again with the same proofRequest and ownerConsent {consentId, approved: true or false}. ' +
-                'The request expires a few minutes after the service sent it.',
-            }
-            return result
+      if (personal.length > 0) {
+        const consentId = consentIdFor(requestId, service, personal)
+        if (input.ownerConsent?.approved !== true || input.ownerConsent.consentId !== consentId) {
+          const result: OwnerConsentRequired = {
+            status: 'OWNER_CONSENT_REQUIRED',
+            service,
+            question: consentQuestion(service, personal),
+            consentId,
+            personalClaims: personal,
+            sharedWithoutAsking: disclosed,
+            next:
+              'Nothing was shared. Ask the owner the question above in chat, word for word, and wait for their answer; do not answer for them. ' +
+              'Then call prove_identity again with the same proofRequest and ownerConsent {consentId, approved: true or false}. ' +
+              'The request expires a few minutes after the service sent it.',
           }
+          return result
         }
       }
 
-      // 6. Present, to the AVG just checked: the x401 client fetches from and submits to it, and its origin is the VP audience.
-      //    A definition whose responseUri is on another origin is still refused by the client (SUBMIT_FAILED).
+      // 5. Present.
       const wallet = deps.makeWallet(
-        {
-          vc,
-          revealAttribute,
-          issuerKeys: input.issuerKeys,
-        },
-        target.avgBaseUrl,
+        several
+          ? { vc: presented[0].vc, credentials: presented, issuerKeys: input.issuerKeys }
+          : { vc: presented[0].vc, revealAttribute: presented[0].revealAttribute, issuerKeys: input.issuerKeys },
       )
       let proof
       try {
@@ -571,6 +675,9 @@ export function createTools(deps: ToolDeps) {
       }
       return status === undefined ? proof : { ...proof, credentialStatus: statusForResult(status) }
     },
+
+    /** The headers a call to a listed service starts with. Free; only the Registry is read. */
+    prepare_service_call: (input: PrepareServiceCallInput = {}) => prepareServiceCall(serviceProofDeps, input),
 
     /**
      * A link and QR that open this wallet's credential in the MyID wallet. The credential is chosen the way prove_identity
@@ -590,6 +697,15 @@ export function createTools(deps: ToolDeps) {
       if (wanted !== undefined && input.vc !== undefined) {
         return { created: false, reason: 'pass either vc (the credential itself) or credential (which kind to present), not both. Nothing was presented.' }
       }
+      // Read by claim root, so it is refused whatever the caller asks to reveal, and before anything is sent.
+      if (isLegacyAiBirthcert(input.vc)) {
+        return {
+          created: false,
+          reason:
+            `${AI_BIRTHCERT_RETIRED}: this credential was issued under the old template, which is no longer accepted. Nothing was presented. ` +
+            'Get an Agent Cert instead: request_agent_cert_verification for the Verified one, subscribe_and_issue for the Basic one.',
+        }
+      }
       let vc = input.vc
       let credentialUsed = 'the credential you supplied'
       let kind: VerifiableCredentialKind | undefined
@@ -598,48 +714,59 @@ export function createTools(deps: ToolDeps) {
       let savedPassImages: string[] | undefined
       // Nothing named and no revealAll: the wallet's standard minimal set applies (see default-reveal.ts).
       const wantsDefault = (input.revealAttribute === undefined || input.revealAttribute.length === 0) && input.revealAll !== true
-      const verifiedId = deps.config.aiBirthcertVerifiedTemplateId
-      const basicId = resolveTemplateAlias('ai birthcert', deps.config.network)
-      const verifiedIds = [...(verifiedId ? [verifiedId] : []), ...legacyTemplateIdsFor('verified', deps.config.network)]
-      const basicIds = [...(basicId ? [basicId] : []), ...legacyTemplateIdsFor('basic', deps.config.network)]
+      const verifiedId = deps.config.agentCertVerifiedTemplateId
+      const basicId = resolveTemplateAlias('agent cert', deps.config.network)
       if (vc === undefined) {
         // Only the two credentials this wallet supports for human verification, in this order of preference. Any
         // other credential held (an older kind, say) is never picked for the caller; naming it means passing it.
-        const held = await loadValidCachedCredentials(deps.cache)
-        // The current template first, then the legacy AI Birthcert one it replaced (mainnet), which stays presentable.
-        const firstHeld = (ids: string[]) => ids.map((id) => held.find((entry) => entry.templateId === id)).find((entry) => entry !== undefined)
-        const verified = firstHeld(verifiedIds)
-        const basic = firstHeld(basicIds)
+        // An old AI Birthcert stored under either template (one collected before the template changed) is no longer accepted.
+        const held = (await loadValidCachedCredentials(deps.cache)).filter((entry) => !isLegacyAiBirthcert(entry.vc))
+        const heldUnder = (id: string | undefined) => (id ? held.find((entry) => entry.templateId === id) : undefined)
+        const verified = heldUnder(verifiedId)
+        const basic = heldUnder(basicId)
         const chosen = wanted === 'basic' ? basic : wanted === 'verified' ? verified : (verified ?? basic)
+        // Nothing to present, and what the wallet still has of that kind is an old AI Birthcert: say so, not "none held".
+        const retired = chosen ? undefined : await findHeldAiBirthcert(deps.cache, wanted === 'basic' ? 'basic' : 'verified')
+        if (retired) {
+          const label = retired.kind === 'verified' ? 'Verified' : 'Basic'
+          const none = wanted === undefined ? 'neither a Verified Agent Cert nor a Basic Agent Cert' : `no valid ${label} Agent Cert`
+          return {
+            created: false,
+            reason:
+              `${AI_BIRTHCERT_RETIRED}: the wallet holds ${none}, only an old ${label} AI Birthcert, which is no longer accepted, so nothing was presented. ` +
+              'Tell the user, and get an Agent Cert instead (a first issuance, not a renewal of the old one): ' +
+              (retired.kind === 'verified' ? 'request_agent_cert_verification for the Verified one.' : 'subscribe_and_issue for the Basic one.'),
+          }
+        }
         if (!chosen && wanted === 'basic') {
           return {
             created: false,
             reason:
-              'the wallet holds no valid Basic AI Birthcert, so there is nothing to present as one. Nothing was presented in its place. ' +
-              'subscribe_and_issue gets the Basic AI Birthcert. Tell the user, and ask whether to present the Verified one instead.',
+              'the wallet holds no valid Basic Agent Cert, so there is nothing to present as one. Nothing was presented in its place. ' +
+              'subscribe_and_issue gets the Basic Agent Cert. Tell the user, and ask whether to present the Verified one instead.',
           }
         }
         if (!chosen && wanted === 'verified') {
           return {
             created: false,
             reason:
-              'the wallet holds no valid Verified AI Birthcert, so it cannot show proof that the owner was verified. Nothing was presented in its place. ' +
-              'request_ai_birthcert_verification (then check_ai_birthcert_verification) gets one. Tell the user, and do not offer the Basic one as proof of verification.',
+              'the wallet holds no valid Verified Agent Cert, so it cannot show proof that the owner was verified. Nothing was presented in its place. ' +
+              'request_agent_cert_verification (then check_agent_cert_verification) gets one. Tell the user, and do not offer the Basic one as proof of verification.',
           }
         }
         if (!chosen) {
           return {
             created: false,
             reason:
-              'the wallet holds neither a Verified AI Birthcert nor a Basic AI Birthcert, so there is nothing to present. ' +
-              'Create one first: request_ai_birthcert_verification (then check_ai_birthcert_verification) gets the Verified AI ' +
-              'Birthcert, which is preferred, or subscribe_and_issue gets the Basic AI Birthcert. Then call create_verification_qr again.',
+              'the wallet holds neither a Verified Agent Cert nor a Basic Agent Cert, so there is nothing to present. ' +
+              'Create one first: request_agent_cert_verification (then check_agent_cert_verification) gets the Verified Agent ' +
+              'Cert, which is preferred, or subscribe_and_issue gets the Basic Agent Cert. Then call create_verification_qr again.',
           }
         }
         vc = chosen.vc
         savedPassImages = chosen.vcPassImagePaths
         const presentedVerified = chosen === verified
-        credentialUsed = presentedVerified ? 'Verified AI Birthcert' : 'Basic AI Birthcert'
+        credentialUsed = presentedVerified ? 'Verified Agent Cert' : 'Basic Agent Cert'
         kind = presentedVerified ? 'verified' : 'basic'
       } else if (wantsDefault && typeof vc === 'object' && vc !== null && !Array.isArray(vc)) {
         // A credential passed in gets the standard set only when it is one the wallet holds and recognises; for any
@@ -647,8 +774,8 @@ export function createTools(deps: ToolDeps) {
         const id = (vc as { id?: unknown }).id
         const match = typeof id === 'string' ? (await loadValidCachedCredentials(deps.cache)).find((e) => (e.vc as { id?: unknown } | null)?.id === id) : undefined
         savedPassImages = match?.vcPassImagePaths
-        if (match && verifiedIds.includes(match.templateId)) kind = 'verified'
-        else if (match && basicIds.includes(match.templateId)) kind = 'basic'
+        if (match && match.templateId === verifiedId) kind = 'verified'
+        else if (match && match.templateId === basicId) kind = 'basic'
       }
       // The holder check and the reveal check below both read the credential's fields, and a value that is not an
       // object (a JSON string is a common slip for a model) would skip them. Refuse it rather than let it through.
@@ -669,7 +796,7 @@ export function createTools(deps: ToolDeps) {
       if (wantsDefault && kind) {
         // Only the standard attributes the credential actually has; with its attributes out of view (nothing to
         // check against) the set goes on unfiltered and the orchestrator decides.
-        // The set of the credential's own claim root: a legacy AI Birthcert keeps its legacy set.
+        // The set of the credential's own claim root.
         const standard = defaultRevealFor(kind, vc)
         const available = revealablePaths(vc)
         const chosenPaths = available.length === 0 ? standard : standard.filter((path) => available.includes(path))
@@ -692,7 +819,7 @@ export function createTools(deps: ToolDeps) {
         const unresolved = unresolvedRevealPaths(revealAttribute, vc)
         if (unresolved !== null && unresolved.length === 0) {
           try {
-            revealAttribute = withOwnerIdType(revealAttribute, vc, deps.config.network)
+            revealAttribute = withOwnerIdType(revealAttribute, vc)
           } catch (e) {
             if (e instanceof ProveRefusal) return { created: false, reason: `${e.code}: ${e.message}` }
             throw e
@@ -715,7 +842,7 @@ export function createTools(deps: ToolDeps) {
       // should be told. A Basic credential must not be passed off as an owner-verified one.
       const basicNote =
         kind === 'basic'
-          ? " This is a Basic AI Birthcert: it shows the agent's registered username only and does not mean the owner was verified, so do not describe the agent as owner-verified."
+          ? " This is a Basic Agent Cert: it shows the agent's registered username only and does not mean the owner was verified, so do not describe the agent as owner-verified."
           : ''
       // The pass design is a picture of the credential, not of the QR code: say so, because an agent with both in hand
       // has been seen captioning the wrong one.
@@ -739,14 +866,34 @@ export function createTools(deps: ToolDeps) {
       }
     },
 
-    pay_and_fetch(input: PayRequest) {
-      return payAndFetch(deps.payer, input)
+    /**
+     * With `service`, the URL must be on that Registry service's verified list and its Service Cert good, before anything is
+     * fetched, and no redirect is followed. Without it, a URL on the host of a Registry service the wallet has read is refused.
+     */
+    async pay_and_fetch(input: PayRequest & { service?: unknown }) {
+      if (input.service === undefined || input.service === null) {
+        const listed = registryHosts.serviceFor(input.url)
+        if (listed) {
+          throw new ProveRefusal(
+            'MISSING_CALL_DETAILS',
+            `This URL is on the domain of ${displayServiceName(listed.name)}, a service from the Zetrix Registry. Pass its entry id ${listed.id} as \`service\`, so the wallet can check the URL and the Service Cert first. Nothing was paid.`,
+            'stop',
+          )
+        }
+        return payAndFetch(deps.payer, input)
+      }
+      const { service, ...req } = input
+      const { entry, agentCard } = await readService(serviceProofDeps, typeof service === 'string' ? service.trim() : '')
+      registryHosts.note(entry, agentCard.verifiedEndpoints)
+      checkEndpoint(entry, req.url, agentCard.verifiedEndpoints)
+      await checkServiceCert(entry, deps.credentialStatus)
+      return payAndFetch(deps.payer, req, { noRedirects: true })
     },
 
     async subscribe_and_issue(input: SubscribeOpts) {
       const badTemplateId = missingNameInput('templateId', input.templateId, TEMPLATE_ID_ACCEPTS)
       if (badTemplateId) return { issued: false, reason: `${badTemplateId} Nothing was paid.`, nextStep: 'follow_message' } satisfies SubscribeResult
-      if (aiBirthcertKindOfName(input.templateId) === 'unclear') return unclearBirthcertIssue(input.templateId)
+      if (agentCertKindOfName(input.templateId) === 'unclear') return unclearAgentCertIssue(input.templateId)
       const resolved = resolveTemplateAlias(input.templateId, deps.config.network)
       const templateId = resolved ?? input.templateId
       // Never issued from a template, and never quietly downgraded to the Basic one. Checked by its id as well
@@ -754,16 +901,16 @@ export function createTools(deps: ToolDeps) {
       // the result would be cached where prove_identity looks for the Verified one.
       // Compared trimmed and case-folded (review round 2), so neither case nor stray whitespace gets a raw id past it.
       const sameId = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
-      const verifiedTemplateId = deps.config.aiBirthcertVerifiedTemplateId
-      if (isVerifiedAiBirthcertName(input.templateId) || (verifiedTemplateId !== undefined && sameId(templateId, verifiedTemplateId))) {
+      const verifiedTemplateId = deps.config.agentCertVerifiedTemplateId
+      if (isVerifiedAgentCertName(input.templateId) || (verifiedTemplateId !== undefined && sameId(templateId, verifiedTemplateId))) {
         return {
           issued: false,
           reason:
-            `"${input.templateId}" is the Verified AI Birthcert, which this tool cannot issue: nothing was paid. Use ` +
-            'request_ai_birthcert_verification for it. For the self-declared Basic AI Birthcert, use the name "AI Birthcert".',
+            `"${input.templateId}" is the Verified Agent Cert, which this tool cannot issue: nothing was paid. Use ` +
+            'request_agent_cert_verification for it. For the self-declared Basic Agent Cert, use the name "Agent Cert".',
         }
       }
-      // A legacy AI Birthcert template (Agent Cert replaces it) is refused before anything is derived, priced, signed,
+      // A legacy Agent Cert template (replaced, no longer issued) is refused before anything is derived, priced, signed,
       // paid or sent.
       const retired = legacyIssuanceRefusal(templateId, deps.config.network)
       if (retired) return { issued: false, reason: retired, nextStep: 'follow_message' } satisfies SubscribeResult
@@ -772,7 +919,7 @@ export function createTools(deps: ToolDeps) {
       if (errors.length > 0) {
         return { issued: false, reason: errors.join('; ') }
       }
-      // passDesignId is per-template (only the Basic Birthcert has one configured so far — see
+      // passDesignId is per-template (only the Basic Agent Cert has one configured so far — see
       // template-aliases.ts), never a wallet-wide default: resolved fresh per call so an unrelated
       // template's issuance never carries along a mismatched pass-design id. Explicitly setting the
       // key to undefined (rather than a conditional spread) matters if deps.subscribeDeps ever
@@ -780,8 +927,8 @@ export function createTools(deps: ToolDeps) {
       // which would otherwise let a stale id leak into the signed data payload.
       const passDesignId = resolvePassDesignId(templateId, deps.config.network)
       // Named in the price question, so the user's yes is to the kind they meant.
-      const basicId = resolveTemplateAlias('ai birthcert', deps.config.network)
-      const credentialLabel = basicId !== undefined && templateId === basicId ? 'Basic AI Birthcert (self-declared, not identity-verified)' : undefined
+      const basicId = resolveTemplateAlias('agent cert', deps.config.network)
+      const credentialLabel = basicId !== undefined && templateId === basicId ? 'Basic Agent Cert (self-declared, not identity-verified)' : undefined
       // A credential handed back from the cache was issued earlier: say whether it has since been revoked (a warning only).
       const result = await withCachedCredentialStatus(
         await subscribeAndIssue(
@@ -793,7 +940,7 @@ export function createTools(deps: ToolDeps) {
       if (!result.schema) return result
       // The caller never needs to know about a key the wallet fills in for them — agentDid is
       // always auto-filled from the wallet's own holderDid when a template declares it, and a
-      // named alias (e.g. "id" derived from "agentUsername" for AI Birthcert) may auto-derive
+      // named alias (e.g. "id" derived from "agentUsername" for the legacy Agent Cert) may auto-derive
       // others. Hide both from the schema surfaced back to the caller/user.
       const hidden = new Set(['agentDid', ...derivedAttributeKeys(templateId, deps.config.network)])
       return {
@@ -863,11 +1010,11 @@ export function createTools(deps: ToolDeps) {
       )
     },
 
-    request_ai_birthcert_verification(input: RequestAiBirthcertVerificationInput) {
-      if (!deps.verifyAiBirthcert) {
-        return { error: AI_BIRTHCERT_NOT_CONFIGURED_ERROR }
+    request_agent_cert_verification(input: RequestAgentCertVerificationInput) {
+      if (!deps.verifyAgentCert) {
+        return { error: AGENT_CERT_NOT_CONFIGURED_ERROR }
       }
-      return deps.verifyAiBirthcert.request(input)
+      return deps.verifyAgentCert.request(input)
     },
 
     /**
@@ -879,18 +1026,21 @@ export function createTools(deps: ToolDeps) {
     async credential_preflight(rawInput: PreflightInput) {
       const badCredential = missingNameInput('credential', rawInput.credential, PREFLIGHT_CREDENTIAL_ACCEPTS)
       if (badCredential) return invalidPreflightInput(rawInput.credential, badCredential)
-      if (aiBirthcertKindOfName(rawInput.credential) === 'unclear') return unclearBirthcertPreflight(rawInput.credential)
-      // a loose name for the Verified one ("Verified AI Birthcert") is the Verified one, never the Basic template.
-      const input = isVerifiedAiBirthcertName(rawInput.credential) ? { ...rawInput, credential: VERIFIED_AI_BIRTHCERT } : rawInput
-      if (input.credential === VERIFIED_AI_BIRTHCERT && !deps.verifyAiBirthcert) {
+      if (agentCertKindOfName(rawInput.credential) === 'unclear') return unclearAgentCertPreflight(rawInput.credential)
+      // a loose name for the Verified one ("Verified Agent Cert") is the Verified one, never the Basic template.
+      const input =
+        isVerifiedAgentCertCredential(rawInput.credential) || isVerifiedAgentCertName(rawInput.credential)
+          ? { ...rawInput, credential: VERIFIED_AGENT_CERT }
+          : rawInput
+      if (input.credential === VERIFIED_AGENT_CERT && !deps.verifyAgentCert) {
         // Not available here (mainnet, say): the agent must offer the Basic one only, not the Verified one it cannot issue.
         return {
           credential: input.credential,
           ready: false,
           balances: [],
-          blockers: [AI_BIRTHCERT_NOT_CONFIGURED_ERROR],
+          blockers: [AGENT_CERT_NOT_CONFIGURED_ERROR],
           notChecked: [],
-          choice: aiBirthcertChoice('verified', { unavailable: true }),
+          choice: agentCertChoice('verified', { unavailable: true }),
         }
       }
       if (!deps.queryTokenBalance) {
@@ -902,13 +1052,13 @@ export function createTools(deps: ToolDeps) {
           notChecked: [],
         }
       }
-      const basicId = resolveTemplateAlias('ai birthcert', deps.config.network)
-      const isBasicAiBirthcert = (credential: string) =>
+      const basicId = resolveTemplateAlias('agent cert', deps.config.network)
+      const isBasicAgentCert = (credential: string) =>
         basicId !== undefined && (credential === basicId || resolveTemplateAlias(credential, deps.config.network) === basicId)
       return credentialPreflight(
         {
-          isBasicAiBirthcert,
-          quoteVerified: (q) => deps.verifyAiBirthcert!.request(q as RequestAiBirthcertVerificationInput) as Promise<Record<string, unknown>>,
+          isBasicAgentCert,
+          quoteVerified: (q) => deps.verifyAgentCert!.request(q as RequestAgentCertVerificationInput) as Promise<Record<string, unknown>>,
           quoteTemplate: async (templateId) => {
             const resolved = resolveTemplateAlias(templateId, deps.config.network) ?? templateId
             return priceTemplate(deps, tools, resolved)
@@ -917,10 +1067,11 @@ export function createTools(deps: ToolDeps) {
           caps: deps.paymentCaps,
           policyGoverns: deps.policyGoverns,
           ...(deps.findHeldCredential ? { findHeld: deps.findHeldCredential } : {}),
-          ...(deps.verifyAiBirthcert?.findUnusedPayment ? { findUnusedPayment: deps.verifyAiBirthcert.findUnusedPayment } : {}),
-          // A legacy AI Birthcert template: the refusal, not a quote (and nothing asked of MBI).
+          ...(deps.cache ? { findRetiredHeld: (kind: 'basic' | 'verified') => findHeldAiBirthcert(deps.cache, kind) } : {}),
+          ...(deps.verifyAgentCert?.findUnusedPayment ? { findUnusedPayment: deps.verifyAgentCert.findUnusedPayment } : {}),
+          // A legacy Agent Cert template: the refusal, not a quote (and nothing asked of MBI).
           issuanceRefusal: (credential) =>
-            credential === VERIFIED_AI_BIRTHCERT
+            isVerifiedAgentCertCredential(credential)
               ? undefined
               : legacyIssuanceRefusal(resolveTemplateAlias(credential, deps.config.network) ?? credential, deps.config.network),
         },
@@ -1172,18 +1323,18 @@ export function createTools(deps: ToolDeps) {
       return transferToken(deps.transferDeps, input)
     },
 
-    check_ai_birthcert_verification() {
-      if (!deps.verifyAiBirthcert) {
-        return { error: AI_BIRTHCERT_NOT_CONFIGURED_ERROR }
+    check_agent_cert_verification() {
+      if (!deps.verifyAgentCert) {
+        return { error: AGENT_CERT_NOT_CONFIGURED_ERROR }
       }
-      return deps.verifyAiBirthcert.check()
+      return deps.verifyAgentCert.check()
     },
 
     clear_stuck_payment_receipt(input: ClearStuckPaymentReceiptInput = {}) {
-      if (!deps.verifyAiBirthcert) {
-        return { error: AI_BIRTHCERT_NOT_CONFIGURED_ERROR }
+      if (!deps.verifyAgentCert) {
+        return { error: AGENT_CERT_NOT_CONFIGURED_ERROR }
       }
-      return deps.verifyAiBirthcert.clearStuckReceipt(input)
+      return deps.verifyAgentCert.clearStuckReceipt(input)
     },
 
     /**
@@ -1195,6 +1346,7 @@ export function createTools(deps: ToolDeps) {
       const checked = checkSearchInput(input)
       if (!checked.ok) return { error: checked.error }
       const read = await searchRegistry(deps.registry.baseUrl, deps.registry.get, checked.query, deps.registry.timeoutMs)
+      if (read.available) for (const entry of read.results) registryHosts.note(entry)
       if (!read.available) {
         return read.cause === 'rejected'
           ? { error: describeRegistryUnavailable(read) }
@@ -1214,7 +1366,20 @@ export function createTools(deps: ToolDeps) {
       if (!deps.registry) return { error: REGISTRY_NOT_CONFIGURED_ERROR }
       const read = await readRegistryEntry(deps.registry.baseUrl, deps.registry.get, input.id ?? '', deps.registry.timeoutMs)
       if (!read.available) return { error: describeRegistryUnavailable(read), registryUnavailable: true }
-      if (read.found) return { found: true, entry: read.entry, agentCard: read.agentCard }
+      if (read.found) {
+        const { entry, agentCard, policy } = read
+        registryHosts.note(entry, agentCard.verifiedEndpoints)
+        if (!policy) return { found: true, entry, agentCard, policy: null }
+        if (!policy.ok) {
+          return { found: true, entry, agentCard, policy: null, policyProblem: `The service's tool permissions cannot be read: ${policy.problem}.` }
+        }
+        // Kept per version, so a PolicyVC built from this card can later be compared with exactly it (BR-17). A failed
+        // save only loses that exactness: the comparison falls back to the PolicyVC itself.
+        if (deps.cardPolicySnapshots) {
+          await deps.cardPolicySnapshots.put(entry.didZid, read.rawPolicy).catch(() => undefined)
+        }
+        return { found: true, entry, agentCard, policy: policy.policy }
+      }
       switch (read.reason) {
         case 'bad_id':
           return { found: false, reason: read.reason, message: 'id must be a registry entry id (a uuid, as search_registry returns it).' }
@@ -1228,6 +1393,238 @@ export function createTools(deps: ToolDeps) {
           }
       }
     },
+
+    /**
+     * The service's tools by tier and the PolicyVC the owner holds for it, so the owner can choose settings. Takes the
+     * registry entry id, as get_registry_entry does, and answers a registry or card-policy problem the same way.
+     */
+    async get_service_policy(input: { id?: string } = {}): Promise<Record<string, unknown>> {
+      const read = (await tools.get_registry_entry(input)) as Record<string, unknown>
+      const policy = read.policy as CardPolicy | null | undefined
+      if (read.found !== true) return read
+      if (!policy) {
+        const none = servicePolicyNone(read)
+        return {
+          ...none,
+          message: none.policyProblem
+            ? "This service's tool permissions cannot be read, so there are none to show or set."
+            : 'This service lists no tool permissions, so there are none to show or set.',
+        }
+      }
+      const pv = deps.policyVc
+      if (!pv) return { error: SERVICE_POLICY_UNAVAILABLE_ERROR }
+      const serviceDid = (read.entry as { didZid: string }).didZid
+
+      // A replace is filed under the card's (new) template while the held PolicyVC stays under its own, so the held
+      // record and the pending one are looked up separately, both by service.
+      const lookup = async () => ({
+        held: (await pv.store.findHeld(serviceDid))?.held,
+        pending: (await pv.store.listPending()).find((r) => r.serviceDid === serviceDid),
+      })
+      // Picks up an op that came due while the wallet was down, under the lock set_service_policy also takes.
+      const { held, pending: pendingRecord } = await withServiceLock(serviceDid, async () => {
+        const before = await lookup()
+        if (!before.pending) return before
+        await runPendingPolicyVc(pv.ops, before.pending.templateDid, serviceDid)
+        const after = await lookup()
+        // Not due yet counts too: after a restart nothing else holds a timer for it.
+        if (after.pending?.pending && !after.pending.pending.failed) {
+          pv.scheduler.schedule(after.pending.templateDid, serviceDid, after.pending.pending.nextAt)
+        }
+        return after
+      })
+      const heldByTool = new Map((held?.terms.tools ?? []).map((t) => [t.tool, t]))
+      const tiers: Array<{ tier: PolicyTier; tools: unknown[] }> = []
+      for (const t of policy.tools) {
+        if (t.tier === 'recovery') continue
+        let group = tiers.find((g) => g.tier === t.tier)
+        if (!group) tiers.push((group = { tier: t.tier, tools: [] }))
+        const h = heldByTool.get(t.tool)
+        group.tools.push({
+          tool: t.tool,
+          endpoint: t.endpoint,
+          description: t.description,
+          ownerSettings: t.ownerSettings,
+          ...(h && h.tier === t.tier ? { current: { enable: h.enable, policy: h.policy } } : {}),
+        })
+      }
+
+      let review: Record<string, unknown> = { status: 'none_held' }
+      if (held) {
+        const builtFrom = held.builtFrom ?? (await deps.cardPolicySnapshots?.get(serviceDid, held.terms.templateId, held.terms.serviceVersion).catch(() => null))
+        const r = reviewPolicyVc({ serviceDid, card: policy, held: held.terms, builtFrom })
+        if (r.status === 'current') review = { status: 'current' }
+        else if (r.status === 'review_needed') review = { status: 'review_needed', changes: r.changes, untilReview: r.untilReview }
+      }
+
+      const verified = policyVcExpiry(await deps.findHeldCredential?.(VERIFIED_AGENT_CERT), deps.policyVc?.ops.now?.() ?? new Date()).ok
+      return {
+        serviceDid,
+        templateDid: policy.templateDid,
+        serviceVersion: policy.serviceVersion,
+        verified,
+        tiers,
+        ownerOnly: policy.tools.filter((t) => t.tier === 'recovery').map((t) => t.tool),
+        held: held ? { vcId: held.vcId, validUntil: held.validUntil, serviceVersion: held.terms.serviceVersion } : null,
+        review,
+        ...(pendingRecord?.pending ? { pending: describePendingPolicyVc(pendingRecord.pending) } : {}),
+      }
+    },
+
+    /**
+     * Sets the owner's PolicyVC for a service in two phases. Without a confirmId it only returns the summary and an id;
+     * with one it recomputes everything and, if the id still matches, issues (revoking the held one first).
+     */
+    async set_service_policy(input: { id?: string; tools?: ToolChoice[]; confirmId?: string } = {}): Promise<Record<string, unknown>> {
+      const read = (await tools.get_registry_entry({ id: input.id })) as Record<string, unknown>
+      const card = read.policy as CardPolicy | null | undefined
+      if (read.found !== true) return read
+      if (!card) {
+        const none = servicePolicyNone(read)
+        return {
+          ...none,
+          changed: false,
+          reason: none.policyProblem
+            ? "This service's tool permissions cannot be read, so none can be set. Nothing was changed."
+            : 'This service lists no tool permissions to set. Nothing was changed.',
+        }
+      }
+      const pv = deps.policyVc
+      if (!pv) return { error: SERVICE_POLICY_UNAVAILABLE_ERROR }
+      const serviceDid = (read.entry as { didZid: string }).didZid
+
+      if (!deps.config.agentCertVerifiedTemplateId) return { error: 'PolicyVCs are not available on this network yet.' }
+      const cert = await deps.findHeldCredential?.(VERIFIED_AGENT_CERT)
+      const expiry = policyVcExpiry(cert, pv.ops.now?.() ?? new Date())
+      if (!expiry.ok) {
+        if (expiry.reason === 'not_verified') return { error: 'Spending and PolicyVCs need a Verified Agent Cert.' }
+        return {
+          error:
+            expiry.reason === 'expired'
+              ? 'The Verified Agent Cert has expired, so no PolicyVC can be issued. Renew it first.'
+              : 'The Verified Agent Cert carries no readable end date, so no PolicyVC can be issued.',
+        }
+      }
+      const ownerDid = deps.config.ownerDid
+      if (!ownerDid) {
+        return { error: deps.config.ownerDidUnavailable ? `The owner is not known: ${deps.config.ownerDidUnavailable}` : 'The owner of this agent is not known, so no PolicyVC can be issued.' }
+      }
+      // A pending op can sit under a different template than the held PolicyVC, so look by service.
+      const pendingOf = async () => (await pv.store.listPending()).find((r) => r.serviceDid === serviceDid)
+      const blocking = await pendingOf()
+      if (blocking?.pending && !blocking.pending.failed) {
+        return { error: `A change for this service is still being applied (next try ${blocking.pending.nextAt}). Wait for it to finish.` }
+      }
+      const checked = checkPolicyChoices(card, input.tools ?? [])
+      if (!checked.ok) return { error: 'These choices cannot be used.', problems: checked.problems.map(describeChoiceProblem) }
+
+      const heldRecord = await pv.store.findHeld(serviceDid)
+      const held = heldRecord?.held
+      if (held && sameTerms(checked.tools, held.terms.tools) && held.terms.serviceVersion === card.serviceVersion && held.terms.templateId === card.templateDid) {
+        return { status: 'NO_CHANGE', message: 'The PolicyVC already has these choices.' }
+      }
+      const summary = summarizePolicyChoices(card, checked.tools, held !== undefined)
+      const confirmId = policyConfirmId({ serviceDid, templateDid: card.templateDid, serviceVersion: card.serviceVersion, tools: checked.tools, heldVcId: held?.vcId ?? null, ownerDid })
+      if (input.confirmId === undefined) return { status: 'OWNER_CONFIRMATION_REQUIRED', summary, confirmId }
+      if (input.confirmId !== confirmId) {
+        return { error: 'This summary is out of date. Show the owner the new summary and ask again.', status: 'OWNER_CONFIRMATION_REQUIRED', summary, confirmId }
+      }
+
+      const subject = buildPolicyVcSubject({ card, serviceDid, ownerDid, tools: checked.tools })
+      const terms: HeldPolicyVc = { templateId: card.templateDid, serviceDid, serviceVersion: card.serviceVersion, ownerDid, tools: checked.tools }
+      // One lock section; issuePolicyVc and the store calls inside take no lock of their own.
+      const result = await withServiceLock(serviceDid, async () => {
+        // Another call may have changed things while this one waited for the lock: look again before acting.
+        const nowRecord = await pv.store.findHeld(serviceDid)
+        const nowHeld = nowRecord?.held
+        if ((nowHeld?.vcId ?? null) !== (held?.vcId ?? null)) {
+          const freshId = policyConfirmId({ serviceDid, templateDid: card.templateDid, serviceVersion: card.serviceVersion, tools: checked.tools, heldVcId: nowHeld?.vcId ?? null, ownerDid })
+          return { stale: { summary: summarizePolicyChoices(card, checked.tools, nowHeld !== undefined), confirmId: freshId } }
+        }
+        const failed = await pendingOf()
+        if (failed?.pending && !failed.pending.failed) return { blockedUntil: failed.pending.nextAt }
+        if (failed?.pending?.failed && failed.pending.op === 'revoke_old') {
+          // A failed revoke_old means an older PolicyVC is still live: revoke it first, or issuing would leave two besides the new one.
+          if (!(await settleFailedRevokeOld(pv.ops, failed.templateDid, serviceDid, revokeOldVcIds(failed.pending)))) {
+            const still = (await pendingOf())?.pending
+            return { oldStillLive: still?.op === 'revoke_old' ? still.vcId : failed.pending.vcId }
+          }
+        } else if (failed?.pending?.failed) {
+          await pv.store.clearPending(failed.templateDid, serviceDid)
+        }
+        const outcome = await issuePolicyVc(pv.ops, {
+          templateDid: card.templateDid,
+          serviceDid,
+          subject,
+          terms,
+          validUntil: expiry.validUntil,
+          builtFrom: card,
+          ...(nowHeld && nowRecord ? { held: { ...nowHeld, templateDid: nowRecord.templateDid } } : {}),
+        })
+        const after = await pendingOf()
+        if (after?.pending && !after.pending.failed) pv.scheduler.schedule(after.templateDid, serviceDid, after.pending.nextAt)
+        const heldAfter = nowHeld ? (await pv.store.findHeld(serviceDid))?.held : undefined
+        return { outcome, old: { held: nowHeld !== undefined, revoked: nowHeld !== undefined && heldAfter?.vcId !== nowHeld.vcId } }
+      })
+      if ('stale' in result) return { error: 'This summary is out of date. Show the owner the new summary and ask again.', status: 'OWNER_CONFIRMATION_REQUIRED', ...result.stale }
+      if ('oldStillLive' in result) {
+        return { error: 'An earlier PolicyVC for this service could not be confirmed revoked, so no new one was issued. Nothing was changed. Try again later.' }
+      }
+      if ('blockedUntil' in result) return { error: `A change for this service is still being applied (next try ${result.blockedUntil}). Wait for it to finish.` }
+      return { ...result.outcome, message: policyVcOutcomeMessage(result.outcome, result.old) }
+    },
+
+    /** The owner's description of this agent, as last set. Nobody checks it; it is never a credential. */
+    async get_agent_profile() {
+      if (!deps.agentProfile) return { error: AGENT_PROFILE_UNAVAILABLE_ERROR }
+      const read = await deps.agentProfile.read()
+      if (read.kind === 'unreadable') return { available: false, message: `The saved agent profile cannot be read (${read.reason}). It is left as it is.` }
+      return { available: true, verified: false, profile: read.profile }
+    },
+
+    /** Sets the fields the owner named and keeps the rest. Refuses, changing nothing, when any value is not acceptable. */
+    async set_agent_profile(input: AgentProfileUpdate = {}) {
+      const store = deps.agentProfile
+      if (!store) return { error: AGENT_PROFILE_UNAVAILABLE_ERROR }
+      // Read, change and write as one step: parallel calls in one turn must each build on the last one's result.
+      return store.withLock(async () => {
+        const read = await store.read()
+        if (read.kind === 'unreadable') {
+          return { updated: false, message: `The saved agent profile cannot be read (${read.reason}), so it is not overwritten. Nothing was changed.` }
+        }
+        const result = applyProfileUpdate(read.profile, input, new Date())
+        if (!result.ok) return { updated: false, problems: result.problems, message: 'Nothing was changed.' }
+        await store.write(result.profile)
+        return { updated: true, changed: result.changed, profile: result.profile }
+      })
+    },
+
+    /** Revokes the owner's Verified Agent Cert and its Identity VC, both, after the owner agreed to the summary. */
+    async revoke_credential(input: RevokeCredentialInput = {}): Promise<Record<string, unknown>> {
+      if (!deps.identityPairs || !deps.revokeVc) return { error: 'Revoking credentials is not available in this wallet. Nothing was revoked.' }
+      try {
+        return await revokeCredentialTool(
+          { pairs: deps.identityPairs, revokeVc: deps.revokeVc, isRevoked: deps.vcRevoked, now: () => new Date(), cache: deps.cache, cascade: deps.policyVcCascade },
+          input,
+        )
+      } catch (err) {
+        if (err instanceof IdentityPairStoreError) return { error: `${err.message} Nothing was revoked.` }
+        throw err
+      }
+    },
+  }
+
+  // A saved PolicyVC record that cannot be read is told to the owner; it is never treated as "no PolicyVC".
+  for (const name of ['get_service_policy', 'set_service_policy'] as const) {
+    const inner = tools[name] as (input?: never) => Promise<Record<string, unknown>>
+    tools[name] = (async (input?: never) => {
+      try {
+        return await inner(input)
+      } catch (err) {
+        if (err instanceof PolicyVcStoreError) return { error: err.message }
+        throw err
+      }
+    }) as never
   }
 
   // The service's description of each declared attribute rides beside what the chain returned. Wrapped

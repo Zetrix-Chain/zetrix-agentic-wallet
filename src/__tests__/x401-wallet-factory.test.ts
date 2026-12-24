@@ -79,23 +79,6 @@ describe('createX401WalletFactory', () => {
     expect(mbi.createVp.mock.calls[0][0].audience).toBe('https://verifier.test:8443')
   })
 
-  // prove_identity passes the AVG the proof request named, once the registry card has confirmed it.
-  it('presents to the per-request AVG when one is passed: it is the client base and its origin the audience, over the config', async () => {
-    const { all, mbi, construct } = deps({ oid4vpBaseUrl: 'https://configured.test' })
-    createX401WalletFactory(all)({ vc: { id: 'vc-1' }, revealAttribute: ['agentName'] }, 'https://AVG-A.test/gw')
-
-    expect(construct.mock.calls[0][0]).toEqual({ oid4vpBaseUrl: 'https://AVG-A.test/gw', network: 'zetrix:testnet' })
-    await adapterOf(construct).createVp(input('nonce-1'))
-    expect(mbi.createVp.mock.calls[0][0].audience).toBe('https://avg-a.test')
-  })
-
-  it('a per-request AVG carries no audience when binding is off', async () => {
-    const { all, mbi, construct } = deps({ bind: false })
-    createX401WalletFactory(all)({ vc: { id: 'vc-1' }, revealAttribute: ['agentName'] }, 'https://avg-a.test')
-    await adapterOf(construct).createVp(input('nonce-1'))
-    expect('audience' in mbi.createVp.mock.calls[0][0]).toBe(false)
-  })
-
   it('keeps the caller\'s own input (the credential, the reveal list, the issuer keys)', async () => {
     const { all, mbi, construct } = deps()
     createX401WalletFactory(all)({ vc: { id: 'vc-1' }, revealAttribute: ['agentName'] })

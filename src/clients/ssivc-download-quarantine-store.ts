@@ -3,10 +3,10 @@
  * validation (subject match, `validUntil` presence, vcId lookup).
  *
  * The download is one-shot — a second live call for the same `vcId` returns 404,
- * not the credential again (see docs/verified-birthcert-vc/SPEC.md §5.4 REQ-25). A validation
+ * not the credential again (see docs/verified-agent-cert/SPEC.md §5.4 REQ-25). A validation
  * rejection, a `cache.set` failure, or a process crash between download and cache must never
  * destroy a credential that was already paid for and fetched. Writing the raw response here,
- * immediately after it's received, means `checkAiBirthcertVerification` can always re-validate from
+ * immediately after it's received, means `checkAgentCertVerification` can always re-validate from
  * this local copy instead of re-hitting MBI — and a human can recover the raw entries from disk even
  * if every automated path rejects them.
  *
@@ -39,7 +39,7 @@ export interface DownloadQuarantineStore {
   filePathFor(vcId: string): string
   /**
    * Serializes callers racing on the same vcId's check-then-fetch: both the verified and
-   * basic-birthcert paths do `get` then, on a miss, download-and-`set` — two concurrent calls for
+   * Basic Agent Cert paths do `get` then, on a miss, download-and-`set` — two concurrent calls for
    * the same vcId can both miss and both hit MBI's one-shot `/v1/vc/ext/download`, and one gets a
    * 404. `withLock` runs `fn` exclusively per vcId within this process; a caller still does its own
    * `get` first inside `fn` so the second (now-serialized) caller sees the first one's `set`.

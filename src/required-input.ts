@@ -20,7 +20,7 @@ function describe(value: unknown): string {
 
 /** What credential_preflight's `credential` accepts. */
 export const PREFLIGHT_CREDENTIAL_ACCEPTS =
-  'use "verified_ai_birthcert" for the Verified AI Birthcert, or a template id (did:zid:...) or known template name such as "AI Birthcert"'
+  'use "verified_agent_cert" for the Verified Agent Cert, or a template id (did:zid:...) or known template name such as "Agent Cert"'
 
 /** What a template tool's `templateId` accepts. */
-export const TEMPLATE_ID_ACCEPTS = 'use a template id (did:zid:...) or a known template name such as "AI Birthcert"'
+export const TEMPLATE_ID_ACCEPTS = 'use a template id (did:zid:...) or a known template name such as "Agent Cert"'

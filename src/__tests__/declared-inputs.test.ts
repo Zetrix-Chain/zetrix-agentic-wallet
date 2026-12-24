@@ -15,7 +15,7 @@ const PAID: Record<string, Record<string, unknown>> = {
   write_policy: { policyKey: 'k', attributes: [], templateId: 'did:zid:tpl' },
   update_policy: { policyKey: 'k', attributes: [], expectedUpdatedAtBlock: '1' },
   remove_policy: { policyKey: 'k' },
-  request_ai_birthcert_verification: { agentName: 'Agent' },
+  request_agent_cert_verification: { agentName: 'Agent' },
 }
 
 /** Every seam that could fetch, sign or pay, and the real tools behind spies, wrapped as main() wraps them. */
@@ -81,7 +81,7 @@ describe('the calls that found it', () => {
     expect(err).toBeInstanceOf(UndeclaredInputError)
     expect((err as UndeclaredInputError).fields).toEqual(['dryRun'])
     expect((err as Error).message).toMatch(/no dry run and no free quote/)
-    expect((err as Error).message).toContain('Its inputs are: url, method, headers, body.')
+    expect((err as Error).message).toContain('Its inputs are: url, service, method, headers, body.')
     expect(payer).not.toHaveBeenCalled()
   })
 

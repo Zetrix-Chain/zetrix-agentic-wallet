@@ -35,13 +35,13 @@ export function withQuoteId(confirm: unknown, binding: QuoteBinding, book?: Quot
   return asString ? JSON.stringify(out) : out
 }
 
-/** The binding request_ai_birthcert_verification gives its quote (mirrors verificationBinding). */
+/** The binding request_agent_cert_verification gives its quote (mirrors verificationBinding). */
 export function verificationBindingFor(input: Record<string, unknown>): QuoteBinding {
   const details: Record<string, string> = {}
   for (const k of ['agentPurpose']) {
     if (typeof input[k] === 'string' && input[k]) details[k] = input[k] as string
   }
-  return { tool: 'request_ai_birthcert_verification', subject: String(input.agentName ?? '').trim(), details: canonicalizeJson(details) }
+  return { tool: 'request_agent_cert_verification', subject: String(input.agentName ?? '').trim(), details: canonicalizeJson(details) }
 }
 
 /** The binding subscribe_and_issue gives its quote (mirrors subscribeBinding). */

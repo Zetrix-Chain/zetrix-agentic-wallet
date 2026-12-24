@@ -40,20 +40,24 @@ function moneySentences(): { tool: string; path: string; sentence: string }[] {
 }
 
 describe('buildToolList', () => {
-  it('exposes exactly the 23 agent tools with the correct required inputs', () => {
+  it('exposes exactly the 29 agent tools with the correct required inputs', () => {
     const tools = buildToolList()
     expect(tools.map((t) => t.name).sort()).toEqual([
-      'check_ai_birthcert_verification', 'check_policy_decision', 'check_policy_write', 'clear_stuck_payment_receipt',
-      'create_holder_account', 'create_verification_qr', 'credential_preflight', 'get_my_policy', 'get_policy_template_schema',
-      'get_registry_entry', 'get_template_schema', 'pay_and_fetch', 'policy_preflight', 'prove_identity',
-      'query_contract', 'remove_policy', 'request_ai_birthcert_verification', 'search_registry', 'subscribe_and_issue', 'transfer_token',
+      'check_agent_cert_verification', 'check_policy_decision', 'check_policy_write', 'clear_stuck_payment_receipt',
+      'create_holder_account', 'create_verification_qr', 'credential_preflight', 'get_agent_profile', 'get_my_policy', 'get_policy_template_schema',
+      'get_registry_entry', 'get_service_policy', 'get_template_schema', 'pay_and_fetch', 'policy_preflight', 'prepare_service_call', 'prove_identity',
+      'query_contract', 'remove_policy', 'request_agent_cert_verification', 'revoke_credential', 'search_registry', 'set_agent_profile', 'set_service_policy', 'subscribe_and_issue', 'transfer_token',
       'update_policy', 'wallet_status', 'write_policy',
     ])
 
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]))
     expect(byName.search_registry.inputSchema.required).toEqual(['keyword'])
     expect(byName.get_registry_entry.inputSchema.required).toEqual(['id'])
+    expect(byName.get_service_policy.inputSchema.required).toEqual(['id'])
+    expect(byName.set_service_policy.inputSchema.required).toEqual(['id', 'tools'])
+    expect(byName.revoke_credential.inputSchema.required).toBeUndefined()
     expect(byName.prove_identity.inputSchema.required).toEqual(['proofRequest'])
+    expect(byName.prepare_service_call.inputSchema.required).toEqual(['service', 'tool', 'url'])
     expect(byName.pay_and_fetch.inputSchema.required).toEqual(['url'])
     expect(byName.subscribe_and_issue.inputSchema.required).toEqual(['templateId', 'attributes'])
     expect(byName.subscribe_and_issue.inputSchema.properties.templateId?.description).toMatch(/credential_requirements/)
@@ -62,11 +66,13 @@ describe('buildToolList', () => {
     expect(byName.query_contract.inputSchema.required).toEqual(['contractAddress', 'method'])
     expect(byName.get_template_schema.inputSchema.required).toEqual(['templateId'])
     expect(byName.transfer_token.inputSchema.required).toEqual(['token', 'to'])
-    expect(byName.request_ai_birthcert_verification.inputSchema.required).toEqual(['agentName'])
-    expect(byName.check_ai_birthcert_verification.inputSchema.type).toBe('object')
+    expect(byName.request_agent_cert_verification.inputSchema.required).toEqual(['agentName'])
+    expect(byName.check_agent_cert_verification.inputSchema.type).toBe('object')
     expect(byName.create_verification_qr.inputSchema.required).toBeUndefined()
     expect(byName.update_policy.inputSchema.required).toEqual(['policyKey', 'attributes', 'expectedUpdatedAtBlock'])
     expect(byName.remove_policy.inputSchema.required).toEqual(['policyKey'])
+    expect(byName.get_agent_profile.inputSchema.required).toBeUndefined()
+    expect(byName.set_agent_profile.inputSchema.required).toBeUndefined()
   })
 
   // update_policy pays and remove_policy lifts every limit: what the agent is told about each has to say so, and the
@@ -118,7 +124,7 @@ describe('buildToolList', () => {
     const tool = buildToolList().find((t) => t.name === 'create_verification_qr')!
     expect(tool.description).toMatch(/do not invent a link/)
     // the two credentials it is for, in the order it prefers them, and none that is no longer supported
-    expect(tool.description).toMatch(/Verified AI Birthcert if it holds one, otherwise the Basic AI Birthcert/)
+    expect(tool.description).toMatch(/Verified Agent Cert if it holds one, otherwise the Basic Agent Cert/)
     expect(tool.description).toMatch(/neither it returns created: false and says to create one first/)
     expect(JSON.stringify(tool)).not.toMatch(/agentIdentity|Agent Identity/i)
     expect(tool.description).not.toMatch(/service asks/)
@@ -131,7 +137,7 @@ describe('buildToolList', () => {
     expect(tool.description).toMatch(/standard minimal set/)
     expect(tool.description).toMatch(/agentName, evidenceProvider and ownerVerified/)
     expect(tool.description).toMatch(/revealAll: true only when the user explicitly asks to reveal everything/)
-    expect(tool.description).toMatch(/Basic AI Birthcert does not mean the owner was verified/)
+    expect(tool.description).toMatch(/Basic Agent Cert does not mean the owner was verified/)
     expect(properties.revealAttribute.description).toMatch(/Omit to reveal the standard set/)
     expect(properties.revealAll.description).toMatch(/only when the user explicitly asks/)
     expect(properties.expiryMinutes.description).toMatch(/1 to 60/)
@@ -172,8 +178,8 @@ describe('buildToolList', () => {
   // Support must be able to unblock a stuck user without shell access on the gateway.
   // In the QA run the agent paid without re-checking a balance the user had just topped up.
   // credential_preflight is free; the tool it guards is not.
-  it('request_ai_birthcert_verification tells the agent to run credential_preflight first', () => {
-    const tool = buildToolList().find((t) => t.name === 'request_ai_birthcert_verification')
+  it('request_agent_cert_verification tells the agent to run credential_preflight first', () => {
+    const tool = buildToolList().find((t) => t.name === 'request_agent_cert_verification')
     expect(tool?.description).toMatch(/credential_preflight/)
   })
 
@@ -192,8 +198,8 @@ describe('buildToolList', () => {
     expect(tool?.description).toMatch(/last resort|only.*stuck|do not use/i)
   })
 
-  it('check_ai_birthcert_verification is described as free but no longer as starting nothing', () => {
-    const tool = buildToolList().find((t) => t.name === 'check_ai_birthcert_verification')
+  it('check_agent_cert_verification is described as free but no longer as starting nothing', () => {
+    const tool = buildToolList().find((t) => t.name === 'check_agent_cert_verification')
     expect(tool?.description).toMatch(/free|never pays|spends nothing/i)
     expect(tool?.description).not.toMatch(/starts nothing/i)
     expect(tool?.description).toMatch(/settlement_pending/)
@@ -201,15 +207,15 @@ describe('buildToolList', () => {
 
   // APP-L03: advancing a queued settlement can block for the whole wait budget. A tool the agent
   // believes is an instant read, that occasionally takes 90s, reads as a hang.
-  it('check_ai_birthcert_verification warns that advancing a settlement can take up to ~90s', () => {
-    const tool = buildToolList().find((t) => t.name === 'check_ai_birthcert_verification')
+  it('check_agent_cert_verification warns that advancing a settlement can take up to ~90s', () => {
+    const tool = buildToolList().find((t) => t.name === 'check_agent_cert_verification')
     expect(tool?.description).toMatch(/90s|90 seconds/i)
   })
 
-  it('request_ai_birthcert_verification documents the settlementPending result as a success, not a failure', () => {
-    const tool = buildToolList().find((t) => t.name === 'request_ai_birthcert_verification')
+  it('request_agent_cert_verification documents the settlementPending result as a success, not a failure', () => {
+    const tool = buildToolList().find((t) => t.name === 'request_agent_cert_verification')
     expect(tool?.description).toMatch(/settlementPending/)
-    expect(tool?.description).toMatch(/check_ai_birthcert_verification/)
+    expect(tool?.description).toMatch(/check_agent_cert_verification/)
     expect(tool?.description).toMatch(/do not pay again|never pay again/i)
   })
 
@@ -217,7 +223,7 @@ describe('buildToolList', () => {
   // no coverage at all — reverting them to the old "payment is safe and unspent" wording left the
   // suite green. The agent in the live incident invented its own explanation of the tool precisely
   // because the description left room for one.
-  it.each(['request_ai_birthcert_verification', 'check_ai_birthcert_verification'])(
+  it.each(['request_agent_cert_verification', 'check_agent_cert_verification'])(
     '%s tells the agent how to handle a refusal, and never to claim the fee was not taken',
     (name) => {
       const description = buildToolList().find((t) => t.name === name)?.description ?? ''
@@ -237,7 +243,7 @@ describe('buildToolList', () => {
   // stuckFor wording left all 942 tests green — nothing pinned any of these newer sentences.
   // That gap is exactly how R5-M01 (a wrong affirmative money claim on the plain still-settling
   // case) got through undetected. These pin the specific properties that bit before.
-  it.each(['request_ai_birthcert_verification', 'check_ai_birthcert_verification'])(
+  it.each(['request_agent_cert_verification', 'check_agent_cert_verification'])(
     '%s documents paymentInvalid distinctly from issuerRejected, guarding both directions',
     (name) => {
       const description = buildToolList().find((t) => t.name === name)?.description ?? ''
@@ -256,7 +262,7 @@ describe('buildToolList', () => {
   // where the wallet genuinely does not know the outcome (SettlementOutcomeUnknownError's own
   // docstring: "we don't know whether the settlement actually failed or is merely still in
   // flight"). Must never reappear on either surface.
-  it.each(['request_ai_birthcert_verification', 'check_ai_birthcert_verification'])(
+  it.each(['request_agent_cert_verification', 'check_agent_cert_verification'])(
     '%s never claims the fee is definitely taken for the plain still-settling case',
     (name) => {
       const description = buildToolList().find((t) => t.name === name)?.description ?? ''
@@ -268,8 +274,8 @@ describe('buildToolList', () => {
   // check_-only: stuckFor is emitted on BOTH issuerRejected and paymentInvalid results (see the
   // orchestrator's '...(age?.stuck ? { stuckFor: ... } : {})' on both branches), so the
   // description must say so for both, not just one.
-  it('check_ai_birthcert_verification documents stuckFor for both issuerRejected and paymentInvalid', () => {
-    const description = buildToolList().find((t) => t.name === 'check_ai_birthcert_verification')?.description ?? ''
+  it('check_agent_cert_verification documents stuckFor for both issuerRejected and paymentInvalid', () => {
+    const description = buildToolList().find((t) => t.name === 'check_agent_cert_verification')?.description ?? ''
     expect(description).toMatch(/stuckFor may appear alongside EITHER issuerRejected or paymentInvalid/i)
   })
 
@@ -278,8 +284,8 @@ describe('buildToolList', () => {
   // -- reachable and shipped: a test in this same suite asserts settlementPending AND paymentInvalid
   // together on a rejected 402. "Succeeded" now belongs ONLY to the plain no-flags-set case; the
   // other two must actively deny it, not just omit the claim, per the same pattern as R5-M01's guard.
-  it('request_ai_birthcert_verification scopes the payment-succeeded claim to the plain case only', () => {
-    const description = buildToolList().find((t) => t.name === 'request_ai_birthcert_verification')?.description ?? ''
+  it('request_agent_cert_verification scopes the payment-succeeded claim to the plain case only', () => {
+    const description = buildToolList().find((t) => t.name === 'request_agent_cert_verification')?.description ?? ''
     // The umbrella intro must not claim success before the three cases are even told apart.
     expect(description).not.toMatch(/the payment SUCCEEDED and no session exists yet/i)
     // The no-flags-set branch no longer claims success either (R8-M02: it is a union of a confirmed
@@ -293,13 +299,13 @@ describe('buildToolList', () => {
   // LOW from the same round: "do not call this tool again to retry" used to cover the
   // insufficient-funds/payment-cap error too, where retrying after the user tops up is the
   // correct recovery -- safe direction (never over-pays) but wrong advice.
-  it('request_ai_birthcert_verification says retrying is fine once an insufficient-funds error is fixed', () => {
-    const description = buildToolList().find((t) => t.name === 'request_ai_birthcert_verification')?.description ?? ''
+  it('request_agent_cert_verification says retrying is fine once an insufficient-funds error is fixed', () => {
+    const description = buildToolList().find((t) => t.name === 'request_agent_cert_verification')?.description ?? ''
     expect(description).toMatch(/calling this tool again is the right next step/i)
   })
 
   // R7-C01 / R8-M01. The R6-LOW#1 retry-advice fix was too broad: it endorsed retrying on ANY
-  // { error } result. requestAiBirthcertVerification returns { error } on several branches other
+  // { error } result. requestAgentCertVerification returns { error } on several branches other
   // than insufficient-funds/payment-cap -- blob_already_settled, a receipt that failed to save
   // locally, RECEIPT VOID and OUTCOME UNKNOWN among them -- and on each of those a payment may
   // already have been sent, so retrying without the user's consent pays the fee again. Reachable:
@@ -360,8 +366,8 @@ describe('buildToolList', () => {
    * a caveat that has moved somewhere else entirely, not to demand tight prose. */
   const WINDOW = 500
 
-  it('request_ai_birthcert_verification: every dangerous error branch has a consent caveat nearby, not just present somewhere', () => {
-    const description = buildToolList().find((t) => t.name === 'request_ai_birthcert_verification')?.description ?? ''
+  it('request_agent_cert_verification: every dangerous error branch has a consent caveat nearby, not just present somewhere', () => {
+    const description = buildToolList().find((t) => t.name === 'request_agent_cert_verification')?.description ?? ''
     for (const branch of DANGEROUS_ERROR_BRANCHES) {
       // EVERY occurrence, not just indexOf's first (R9-M01): a mutant left the original mention
       // untouched and added a SECOND one, further down, telling the agent to pay again. Checking only
@@ -376,8 +382,8 @@ describe('buildToolList', () => {
     }
   })
 
-  it('request_ai_birthcert_verification: no sentence endorsing a retry also names a dangerous branch', () => {
-    const description = buildToolList().find((t) => t.name === 'request_ai_birthcert_verification')?.description ?? ''
+  it('request_agent_cert_verification: no sentence endorsing a retry also names a dangerous branch', () => {
+    const description = buildToolList().find((t) => t.name === 'request_agent_cert_verification')?.description ?? ''
     // Sentence-level, not a fixed character window: the safe branches (insufficient funds / cap) and
     // the dangerous ones are deliberately ADJACENT sentences ("...is the right next step. Several
     // OTHER { error } shapes mean the opposite: ..."), so any distance-based window either flags the
@@ -400,8 +406,8 @@ describe('buildToolList', () => {
   // words the regression uses (it is counting branch names, not matching prose); the second only
   // fails here if RETRY_ENDORSEMENT recognises its wording, which is a word list. The sibling
   // occurrence-scan and NO_CHARGE_CLAIM guards exist because that second half cannot stand alone.
-  it('request_ai_birthcert_verification: one sentence names every dangerous branch, prohibits retry, and permits nothing', () => {
-    const description = buildToolList().find((t) => t.name === 'request_ai_birthcert_verification')?.description ?? ''
+  it('request_agent_cert_verification: one sentence names every dangerous branch, prohibits retry, and permits nothing', () => {
+    const description = buildToolList().find((t) => t.name === 'request_agent_cert_verification')?.description ?? ''
     const sentences = description.split(/(?<=[.!?])\s+/)
     const grouped = sentences.filter((s) => DANGEROUS_ERROR_BRANCHES.every((b) => s.includes(b)))
     expect(grouped.length, 'expected exactly one sentence naming all four dangerous branches together').toBe(1)
@@ -459,8 +465,8 @@ describe('buildToolList', () => {
   )
   const EXPLICIT_DENIAL =
     /\bdo(es)? not (assume|describe|say|tell|claim|promise|treat|mean|always mean)\b|\bnever (tell|say|claim|assume|describe|promise|report)\b|\bsays nothing about\b|\bnot known to\b|\bdoes not establish\b|\bno claim\b|\bwithout promising\b|\bnot a confirmed one\b/i
-  it('request_ai_birthcert_verification: no sentence asserts the money arrived without an explicit denial', () => {
-    const description = buildToolList().find((t) => t.name === 'request_ai_birthcert_verification')?.description ?? ''
+  it('request_agent_cert_verification: no sentence asserts the money arrived without an explicit denial', () => {
+    const description = buildToolList().find((t) => t.name === 'request_agent_cert_verification')?.description ?? ''
     const claiming = splitSentences(description).filter((s) => SUCCESS_CLAIM.test(s))
     // Non-vacuity: the description DOES discuss payment success (it has to, to deny it), so a zero
     // count means SUCCESS_CLAIM stopped matching the wording rather than the wording becoming safe.
@@ -482,7 +488,7 @@ describe('buildToolList', () => {
   // nothing was presented for payment. It must still name the branch ("spending policy"); a bare "nothing was paid" is
   // exactly the unscoped claim this guard exists to refuse.
   const SAFE_SCOPE = /insufficient funds|payment-cap|payment cap|spending policy/i
-  it.each(['request_ai_birthcert_verification', 'check_ai_birthcert_verification'])(
+  it.each(['request_agent_cert_verification', 'check_agent_cert_verification'])(
     '%s: no sentence says the money did not move unless it is scoped to the safe branches or forbids saying it',
     (name) => {
       const description = buildToolList().find((t) => t.name === name)?.description ?? ''
@@ -593,11 +599,11 @@ describe('buildToolList', () => {
   })
 
   it('no agent-facing string of a money-touching tool endorses a retry of a paying call unscoped', () => {
-    // Only sentences that actually point at something that SPENDS: "call check_ai_birthcert_verification
-    // again" is free and must stay endorsable, while "call request_ai_birthcert_verification again" is a
+    // Only sentences that actually point at something that SPENDS: "call check_agent_cert_verification
+    // again" is free and must stay endorsable, while "call request_agent_cert_verification again" is a
     // second fee. A retry endorsement aimed at a paying action must name the safe scope (insufficient
     // funds / payment cap, where nothing was paid) or carry the consent caveat.
-    const PAYING_ACTION = /request_ai_birthcert_verification|subscribe_and_issue|pay_and_fetch|discardStuckReceiptAndPayFresh|\b(fee|payment|pay|charge)\b/i
+    const PAYING_ACTION = /request_agent_cert_verification|subscribe_and_issue|pay_and_fetch|discardStuckReceiptAndPayFresh|\b(fee|payment|pay|charge)\b/i
     const sentences = moneySentences()
     const endorsing = sentences.filter(({ sentence }) =>
       RETRY_ENDORSEMENT.test(sentence.replace(/whether retrying is safe/gi, '')),
@@ -633,8 +639,8 @@ describe('buildToolList', () => {
     }
   })
 
-  it('check_ai_birthcert_verification teaches the two-state split of the no-outcomeUnknown case', () => {
-    const description = buildToolList().find((t) => t.name === 'check_ai_birthcert_verification')?.description ?? ''
+  it('check_agent_cert_verification teaches the two-state split of the no-outcomeUnknown case', () => {
+    const description = buildToolList().find((t) => t.name === 'check_agent_cert_verification')?.description ?? ''
     // The flat claim that was wrong for one of the two producers must not come back.
     expect(description).not.toMatch(/it is queued and progressing/i)
     expect(description).toMatch(/TWO different states/i)
@@ -647,8 +653,8 @@ describe('buildToolList', () => {
   // Third guard, for the mutant with no dangerous name in it at all: "...and every other error too,
   // calling this tool again is the right next step". The sentence that endorses a retry must itself
   // carry the insufficient-funds / payment-cap scope, and must not widen it.
-  it('request_ai_birthcert_verification: every retry-endorsing sentence is scoped to insufficient funds / payment cap and never widened', () => {
-    const description = buildToolList().find((t) => t.name === 'request_ai_birthcert_verification')?.description ?? ''
+  it('request_agent_cert_verification: every retry-endorsing sentence is scoped to insufficient funds / payment cap and never widened', () => {
+    const description = buildToolList().find((t) => t.name === 'request_agent_cert_verification')?.description ?? ''
     const endorsing = splitSentences(description).filter((s) => RETRY_ENDORSEMENT.test(s.replace(/whether retrying is safe/gi, '')))
     expect(endorsing.length).toBeGreaterThan(0)
     for (const sentence of endorsing) {
@@ -657,8 +663,8 @@ describe('buildToolList', () => {
     }
   })
 
-  it('request_ai_birthcert_verification: the retry-is-fine claim is actually scoped to insufficient funds / payment cap', () => {
-    const description = buildToolList().find((t) => t.name === 'request_ai_birthcert_verification')?.description ?? ''
+  it('request_agent_cert_verification: the retry-is-fine claim is actually scoped to insufficient funds / payment cap', () => {
+    const description = buildToolList().find((t) => t.name === 'request_agent_cert_verification')?.description ?? ''
     expect(description).toMatch(/insufficient funds or a payment-cap block specifically/i)
   })
 
@@ -667,8 +673,8 @@ describe('buildToolList', () => {
   // split landed. check_'s actual money-safety property is different from request_'s (it never
   // discusses retrying, since it never pays) -- pin what's actually true for THIS tool instead of
   // reusing request_'s test shape on a description it doesn't fit.
-  it('check_ai_birthcert_verification never claims a settlement_pending result is a known success', () => {
-    const description = buildToolList().find((t) => t.name === 'check_ai_birthcert_verification')?.description ?? ''
+  it('check_agent_cert_verification never claims a settlement_pending result is a known success', () => {
+    const description = buildToolList().find((t) => t.name === 'check_agent_cert_verification')?.description ?? ''
     expect(description).not.toMatch(/is known to have succeeded/i)
     expect(description).not.toMatch(/payment genuinely succeeded/i)
   })
@@ -687,11 +693,11 @@ describe('buildToolList', () => {
   // message now has two halves -- it admits this call's own payment on the fresh-pay route instead of
   // saying "Nothing is lost" (R10-M01/R10-LOW) -- so neither half may be assumed. This test pins only
   // that the DESCRIPTION teaches the discriminator; that the ORCHESTRATOR still emits exactly these
-  // two phrases, and neither one in the other's message, is pinned in verify-ai-birthcert.test.ts
+  // two phrases, and neither one in the other's message, is pinned in verify-agent-cert.test.ts
   // ("R10: the paid-this-call wording is pinned on every half of every branch") -- R10-M05 found
   // nothing held that end of the contract, so rewording either message broke this advice silently.
-  it('request_ai_birthcert_verification does not claim the no-flag settlementPending case is known to have succeeded', () => {
-    const description = buildToolList().find((t) => t.name === 'request_ai_birthcert_verification')?.description ?? ''
+  it('request_agent_cert_verification does not claim the no-flag settlementPending case is known to have succeeded', () => {
+    const description = buildToolList().find((t) => t.name === 'request_agent_cert_verification')?.description ?? ''
     // The false certainty this finding was about must not reappear. The lookbehind exempts the
     // description's own denial ("do NOT assume the payment is known to have succeeded"), which
     // contains the same words -- only a POSITIVE claim should trip this.
@@ -711,7 +717,7 @@ describe('buildToolList', () => {
   // test 'names BOTH receipts when the fresh payment is then ruled void'). An agent that quotes only the
   // field there gives support the receipt nobody confirmed and loses the one they did.
   it('discardStuckReceiptAndPayFresh says which receipt the field holds when this call kills two', () => {
-    const tool = buildToolList().find((t) => t.name === 'request_ai_birthcert_verification')
+    const tool = buildToolList().find((t) => t.name === 'request_agent_cert_verification')
     const prop = (tool?.inputSchema as unknown as { properties?: Record<string, { description?: string }> }).properties
       ?.discardStuckReceiptAndPayFresh
     const text = prop?.description ?? ''
@@ -727,8 +733,8 @@ describe('buildToolList', () => {
   // agentName is the ONLY thing the caller supplies — id/ownerReference are auto-filled and must
   // never be exposed as inputs, and the description must warn about uniqueness without leaking
   // the internal id-mirroring mechanism.
-  it('request_ai_birthcert_verification exposes agentName as the only required input, with a uniqueness warning', () => {
-    const tool = buildToolList().find((t) => t.name === 'request_ai_birthcert_verification')
+  it('request_agent_cert_verification exposes agentName as the only required input, with a uniqueness warning', () => {
+    const tool = buildToolList().find((t) => t.name === 'request_agent_cert_verification')
     expect(tool?.inputSchema.properties.id).toBeUndefined()
     expect((tool?.inputSchema.properties as Record<string, unknown> | undefined)?.ownerReference).toBeUndefined()
     expect(tool?.inputSchema.properties.agentName).toBeDefined()
@@ -736,26 +742,26 @@ describe('buildToolList', () => {
     expect(tool?.description).not.toMatch(/\bid\b.*mirror|copy of agentName/i)
   })
 
-  it('check_ai_birthcert_verification takes no required input', () => {
-    const tool = buildToolList().find((t) => t.name === 'check_ai_birthcert_verification')
+  it('check_agent_cert_verification takes no required input', () => {
+    const tool = buildToolList().find((t) => t.name === 'check_agent_cert_verification')
     expect(tool?.inputSchema.required).toBeUndefined()
   })
 
-  it('subscribe_and_issue is disambiguated from the Verified AI Birthcert flow', () => {
+  it('subscribe_and_issue is disambiguated from the Verified Agent Cert flow', () => {
     const tool = buildToolList().find((t) => t.name === 'subscribe_and_issue')
     expect(tool?.description).toMatch(/self-declared/i)
     expect(tool?.description).toMatch(/NOT.*identity-verified|not.*identity-verified/)
-    expect(tool?.description).toMatch(/request_ai_birthcert_verification/)
+    expect(tool?.description).toMatch(/request_agent_cert_verification/)
   })
 
-  it('request_ai_birthcert_verification points back at subscribe_and_issue for the non-verified case', () => {
-    const tool = buildToolList().find((t) => t.name === 'request_ai_birthcert_verification')
+  it('request_agent_cert_verification points back at subscribe_and_issue for the non-verified case', () => {
+    const tool = buildToolList().find((t) => t.name === 'request_agent_cert_verification')
     expect(tool?.description).toMatch(/subscribe_and_issue/)
     expect(tool?.description).toMatch(/self-declared|non-verified|not verified/i)
   })
 
-  it('advertises an optional gasPayer enum on request_ai_birthcert_verification', () => {
-    const tool = buildToolList().find(t => t.name === 'request_ai_birthcert_verification')
+  it('advertises an optional gasPayer enum on request_agent_cert_verification', () => {
+    const tool = buildToolList().find(t => t.name === 'request_agent_cert_verification')
     const prop = (tool?.inputSchema as unknown as { properties?: Record<string, { enum?: string[] }> }).properties
       ?.gasPayer
     expect(prop?.enum).toEqual(['sponsored', 'self'])
@@ -844,7 +850,7 @@ describe('the docs agree with the tool descriptions about money', () => {
   const readme = read('../../README.md')
   // SPEC.md is an internal design doc that is not part of the published tree, so its checks run only
   // where it exists (the source repo) and are skipped, not failed, in a public checkout.
-  const specPath = '../../docs/verified-birthcert-vc/SPEC.md'
+  const specPath = '../../docs/verified-agent-cert/SPEC.md'
   const spec: string | undefined = existsSync(new URL(specPath, import.meta.url)) ? read(specPath) : undefined
   const skill = read('../../openclaw-plugin/skills/zetrix-agentic-wallet/SKILL.md')
   const row = (tool: string): string =>
@@ -855,8 +861,8 @@ describe('the docs agree with the tool descriptions about money', () => {
   // rather than naming the confirmed one flatly." The description side is pinned by
   // 'discardStuckReceiptAndPayFresh says which receipt the field holds when this call kills two'.
   it('README says which receipt discardedPaymentReceipt holds on the compound discard path', () => {
-    const request = row('request_ai_birthcert_verification')
-    expect(request, 'no request_ai_birthcert_verification row found in README.md').not.toBe('')
+    const request = row('request_agent_cert_verification')
+    expect(request, 'no request_agent_cert_verification row found in README.md').not.toBe('')
     // The field holds the VOID receipt on that path...
     expect(request).toMatch(/When both happen[^|]*the field holds the \*\*void\*\* receipt/i)
     // ...and the confirmed id survives in the text, named as such, with both quoted to support.
@@ -869,12 +875,12 @@ describe('the docs agree with the tool descriptions about money', () => {
   it('SPEC, README and the tool description do not contradict each other on that path', () => {
     const description =
       (
-        buildToolList().find((t) => t.name === 'request_ai_birthcert_verification')?.inputSchema as unknown as {
+        buildToolList().find((t) => t.name === 'request_agent_cert_verification')?.inputSchema as unknown as {
           properties?: Record<string, { description?: string }>
         }
       ).properties?.discardStuckReceiptAndPayFresh?.description ?? ''
     const surfaces: Array<readonly [string, string]> = [
-      ['README.md', row('request_ai_birthcert_verification')],
+      ['README.md', row('request_agent_cert_verification')],
       ['the tool description', description],
     ]
     if (spec !== undefined) surfaces.unshift(['SPEC.md', spec])
@@ -888,7 +894,7 @@ describe('the docs agree with the tool descriptions about money', () => {
   // producers and both open "PAYMENT SENT", so calling the whole shape "queued and progressing" tells
   // the agent to report an undeterminable outcome as progress.
   it.each([
-    ['README.md', () => row('check_ai_birthcert_verification')],
+    ['README.md', () => row('check_agent_cert_verification')],
     ...(spec !== undefined ? [['SPEC.md', () => spec] as [string, () => string]] : []),
     ['the plugin skill', () => skill],
   ])('%s teaches the clause-level split instead of calling the whole shape progressing', (_label, get) => {
@@ -900,7 +906,7 @@ describe('the docs agree with the tool descriptions about money', () => {
 
   it('no doc surface claims the fee was not taken on a path that cannot know', () => {
     for (const [label, text] of [
-      ['README.md', row('check_ai_birthcert_verification')],
+      ['README.md', row('check_agent_cert_verification')],
       ['the plugin skill', skill],
     ] as const) {
       expect(text, `${label} claims the money is safe`).not.toMatch(
@@ -918,8 +924,8 @@ describe('the docs agree with the tool descriptions about money', () => {
     const ASK_FOR_NAME = /ask the human owner directly|ALWAYS ask the human owner/i
 
     it.each([
-      ['request_ai_birthcert_verification', 'description'],
-      ['check_ai_birthcert_verification', 'description'],
+      ['request_agent_cert_verification', 'description'],
+      ['check_agent_cert_verification', 'description'],
     ])('%s.%s states the no-fabricated-follow-up rule', (tool, path) => {
       const hit = agentStrings(tool).find((s) => s.path === path)
       expect(hit?.text, `${tool}.${path} is missing`).toBeDefined()
@@ -927,8 +933,8 @@ describe('the docs agree with the tool descriptions about money', () => {
     })
 
     it.each([
-      ['request_ai_birthcert_verification', 'description'],
-      ['request_ai_birthcert_verification', 'inputSchema.properties.agentName.description'],
+      ['request_agent_cert_verification', 'description'],
+      ['request_agent_cert_verification', 'inputSchema.properties.agentName.description'],
       ['subscribe_and_issue', 'inputSchema.properties.attributes.description'],
     ])('%s.%s states the ask-the-user-for-a-name rule', (tool, path) => {
       const hit = agentStrings(tool).find((s) => s.path === path)

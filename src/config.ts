@@ -9,7 +9,9 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { checkVerifyLinkTemplate } from './verify-link-template.js'
+import { parseExpiryReminders } from './expiry-reminders.js'
 import { parsePaymentCaps } from './payment-guard.js'
+import { isOwnerDid } from './clients/owner-did-store.js'
 import type { GasPreference } from './accept-selection.js'
 import { MAINNET_AGENT_CERT_VERIFIED_TEMPLATE_ID, TESTNET_AGENT_CERT_VERIFIED_TEMPLATE_ID } from './agent-cert-templates.js'
 
@@ -26,12 +28,6 @@ export interface AgenticWalletConfig {
    * only verifier this wallet presents to. https, or plain http for a loopback host only.
    */
   avgBaseUrl?: string
-  /**
-   * The optional AVG pin for prove_identity: AVG_BASE_URL, else OID4VP_BASE_URL, only when the operator set one (never the
-   * network default). Set: prove_identity accepts only proof requests naming this AVG, and still checks the service's registry
-   * card. Unset: the AVG the proof request names, accepted only when it is the AVG on the service's registry card.
-   */
-  verifierPin?: string
   /**
    * Zetrix Registry base URL (REGISTRY_BASE_URL), read by search_registry and get_registry_entry. Defaults by network:
    * testnet https://agent-registry.myegdev2.com, mainnet https://agent-registry.zetrix.com.
@@ -62,6 +58,11 @@ export interface AgenticWalletConfig {
    * Wallet BE sign-message call). Ignored (recomputed) when `zetrixAddress` is unset.
    */
   holderDid?: string
+  /**
+   * The owner's DID (OWNER_DID), when the owner already has one. Unset, the wallet generates one on first start and keeps
+   * it in the state directory (see clients/owner-did-store.ts). `did:zid:` and 64 lowercase hex characters.
+   */
+  ownerDid?: string
   /** HSM password — required, both to sign and (when `zetrixAddress` is unset) to create a new HSM account at startup. Sensitive. */
   hsmPassword: string
   /** Zetrix RPC node host — auto-derived from network when not set. */
@@ -154,9 +155,8 @@ export interface AgenticWalletConfig {
   zidResolverBaseUrl: string
   /**
    * Per-asset x402 auto-pay ceiling, asset -> max raw-unit string, `"*"` as fallback.
-   * Defaults to 1 JMYR per call (the JMYR contract of the active network) and refuses every other asset; an explicit
-   * `MAX_PAYMENT_AMOUNT` replaces it. Mainnet has the same default as testnet.
-   * See src/payment-guard.ts.
+   * Defaults to `{"*":"0"}`: every amount above 0 is refused, in every asset, on both networks. An explicit
+   * `MAX_PAYMENT_AMOUNT` replaces it. See src/payment-guard.ts.
    */
   maxPaymentAmount: Record<string, string>
   /**
@@ -165,24 +165,23 @@ export interface AgenticWalletConfig {
    */
   paymentCapsExplicit: boolean
   /**
-   * The cap for credential issuance specifically (`subscribe_and_issue`, Verified AI Birthcert).
-   * Identical to `maxPaymentAmount` whenever `MAX_PAYMENT_AMOUNT` is set. When it is not, the two defaults are now the
-   * same too; they were different on mainnet, where `maxPaymentAmount` kept `pay_and_fetch`
-   * fail-closed. See `defaultCredentialIssuanceCaps`.
+   * The cap for credential issuance specifically (`subscribe_and_issue`, Verified Agent Cert).
+   * Identical to `maxPaymentAmount` whenever `MAX_PAYMENT_AMOUNT` is set, and the same `{"*":"0"}` default when it is
+   * not. See `defaultPaymentCaps`.
    */
   credentialIssuanceCaps: Record<string, string>
   /**
-   * myid's SSIVC "AI Birthcert" session API base URL — backs request_ai_birthcert_verification /
-   * check_ai_birthcert_verification. Derived per network (see deriveSsivcBaseUrl); SSIVC_BASE_URL
+   * myid's SSIVC verification session API base URL — backs request_agent_cert_verification /
+   * check_agent_cert_verification. Derived per network (see deriveSsivcBaseUrl); SSIVC_BASE_URL
    * overrides it.
    */
   ssivcBaseUrl?: string
   /**
-   * The Verified credential's on-chain templateId (Verified Agent Cert on both networks), distinct from the Basic one's.
-   * Derived per network, both read from chain (see deriveAiBirthcertVerifiedTemplateId);
-   * AI_BIRTHCERT_VERIFIED_TEMPLATE_ID overrides it.
+   * The Verified Agent Cert's on-chain templateId, distinct from the Basic Agent Cert's.
+   * Derived per network (see deriveAgentCertVerifiedTemplateId);
+   * AGENT_CERT_VERIFIED_TEMPLATE_ID (or the legacy AI_BIRTHCERT_VERIFIED_TEMPLATE_ID) overrides it.
    */
-  aiBirthcertVerifiedTemplateId?: string
+  agentCertVerifiedTemplateId?: string
   /** Which side pays network gas when the resource server offers a choice. Default 'sponsored'. */
   gasPreference: GasPreference
   /** How many times to re-poll SSIVC for a queued sponsored settlement before giving up. */
@@ -203,6 +202,11 @@ export interface AgenticWalletConfig {
    * A full day is far past any genuine in-flight case.
    */
   settlementStuckAfterMs: number
+  /**
+   * Whether wallet_status reminds the owner before a Verified Agent Cert or Identity VC expires, at the PRD 2.9 BR-18 lead
+   * times. EXPIRY_REMINDERS (on by default, "off" for none). See expiry-reminders.ts.
+   */
+  expiryReminders: boolean
 }
 
 function stripTrailingSlash(v: string): string {
@@ -448,24 +452,22 @@ export function derivePolicyTemplateAddress(network: string): string | undefined
 }
 
 /**
- * The production SSIVC "AI Birthcert" session API (apply and quote). Its sessions and sessions/quote routes were reached on
+ * The production SSIVC verification session API (apply and quote). Its sessions and sessions/quote routes were reached on
  * 2026-10-22 and answer a request with no fields with the service's own validation error.
  */
 export const MAINNET_SSIVC_BASE_URL = 'https://verifyid-api.zetrix.com/api'
 
-/** myid's SSIVC "AI Birthcert" session API: the UAT host on testnet, {@link MAINNET_SSIVC_BASE_URL} on mainnet. */
+/** myid's SSIVC verification session API: the UAT host on testnet, {@link MAINNET_SSIVC_BASE_URL} on mainnet. */
 function deriveSsivcBaseUrl(network: string): string {
   return network.includes('testnet') ? 'https://ssivc-api-uat.myegdev2.com/api' : MAINNET_SSIVC_BASE_URL
 }
 
-export { LEGACY_MAINNET_VERIFIED_AI_BIRTHCERT_TEMPLATE_ID } from './agent-cert-templates.js'
-
 /**
- * The Verified credential's templateId. Testnet: Verified Agent Cert 1.1.0 (AZW Phase 1); it replaced Verified AI Birthcert
- * 1.0.0 (did:zid:9641ee92…). Mainnet: Verified Agent Cert 1.0.0 (see agent-cert-templates.ts); it replaced Verified AI
- * Birthcert 1.0.0 (did:zid:2d8f9476…), whose held copies stay accepted. AI_BIRTHCERT_VERIFIED_TEMPLATE_ID overrides it.
+ * The Verified credential's templateId. Testnet: Verified Agent Cert 1.1.0 (AZW Phase 1); it replaced the older
+ * did:zid:9641ee92…. Mainnet: Verified Agent Cert 1.0.0 (see agent-cert-templates.ts); it replaced the older
+ * did:zid:2d8f9476…, which is no longer accepted. AGENT_CERT_VERIFIED_TEMPLATE_ID overrides it.
  */
-function deriveAiBirthcertVerifiedTemplateId(network: string): string {
+function deriveAgentCertVerifiedTemplateId(network: string): string {
   return network.includes('testnet') ? TESTNET_AGENT_CERT_VERIFIED_TEMPLATE_ID : MAINNET_AGENT_CERT_VERIFIED_TEMPLATE_ID
 }
 
@@ -479,52 +481,22 @@ const TOKEN_REGISTRY: Record<string, { testnet: string; mainnet: string }> = {
 }
 
 /**
- * The GENERAL spending cap applied when `MAX_PAYMENT_AMOUNT` is unset — the ceiling on
- * `pay_and_fetch`, which auto-pays whatever an arbitrary URL demands behind a 402.
+ * The cap applied when `MAX_PAYMENT_AMOUNT` is unset, to every x402 payment: `pay_and_fetch`, credential issuance
+ * (`subscribe_and_issue`, the Verified Agent Cert) and policy writes. **It refuses every amount above 0, in every asset,
+ * on both networks**. The owner opts in to paid calls by setting `MAX_PAYMENT_AMOUNT`; a spending policy
+ * that governs an asset also stands this default aside for that asset, since the policy is the owner's own limit.
  *
- * **Mainnet now carries the same default as testnet: 1 JMYR per call, everything else refused.** This was
- * refuse-all on mainnet, deliberately, because `pay_and_fetch` is the confused-deputy surface: a prompt-injected or
- * misled agent can point it at a hostile endpoint, and a permissive default auto-pays real value with nobody having
- * configured anything. Giving mainnet the same default is a deliberate decision; what it
- * costs is that an unconfigured mainnet wallet can now be made to pay up to 1 JMYR per call to an arbitrary URL, with no
- * running total. An explicit `MAX_PAYMENT_AMOUNT` replaces it, and a spending policy for JMYR stands it aside.
+ * A 0-amount payment requirement still passes (0 <= 0), and a free MBI template issues without any payment at all, so
+ * free issuance, PolicyVC apply included, works out of the box.
  *
- * The narrower credential allowance lives in {@link defaultCredentialIssuanceCaps} — see its note
- * for why the two are separate.
+ * Until 1.1.0 the default allowed 1 JMYR per call (the Agent Cert fee). That was a cap, not a charge, but a wallet nobody
+ * configured could be made to pay up to 1 JMYR per call to an arbitrary URL, with no running total. The refusal message
+ * tells the owner the exact entry to add (see `formatCapRefusal` in payment-guard.ts).
+ *
+ * Returned fresh each call so the general and the credential cap are never the same mutable object.
  */
-function defaultPaymentCaps(network: string): Record<string, string> {
-  const jmyr = resolveTokenAddress('JMYR', network)
-  return jmyr ? { [jmyr]: '1000000', '*': '0' } : { '*': '0' }
-}
-
-/**
- * The cap applied to CREDENTIAL ISSUANCE when `MAX_PAYMENT_AMOUNT` is unset — `subscribe_and_issue`
- * and the Verified AI Birthcert flow, both of which pay a known issuer for a known credential.
- *
- * Out of the box the cap refused everything, so the first credential a user asked for failed on a
- * limit nobody had told them about. Both networks now allow exactly the AI Birthcert fee (1 JMYR)
- * under JMYR's per-network address, and nothing else.
- *
- * **Why this was separate from {@link defaultPaymentCaps}.** The product decision was that a first
- * credential should work out of the box on mainnet too — the requirement's own words are "so user
- * can apply the first VC without any issue". Granting that through the shared cap would also have
- * handed the same allowance to `pay_and_fetch` against any URL on earth, so it was scoped to issuance
- * to keep that surface closed. The general cap was then given the same default (1 JMYR per call) on
- * both networks, deliberately (see above), so that surface IS open to that amount now; the two
- * functions stay separate so they can diverge again.
- *
- * Still true, and worth knowing: the cap is enforced PER CALL with no cumulative ceiling, so an
- * unconfigured mainnet wallet can pay this fee more than once. An explicit `MAX_PAYMENT_AMOUNT`
- * overrides BOTH defaults and remains the way to lock a wallet down.
- *
- * The amount is the fee EXACTLY, with no headroom. Headroom would let the server raise its price and
- * be paid the higher amount silently; an exact cap turns a price rise into a visible, explainable
- * block that a human decides on. Note the 1 JMYR figure was verified live against SSIVC UAT; the
- * mainnet fee is assumed to match and has not been confirmed against a mainnet quote.
- */
-function defaultCredentialIssuanceCaps(network: string): Record<string, string> {
-  const jmyr = resolveTokenAddress('JMYR', network)
-  return jmyr ? { [jmyr]: '1000000', '*': '0' } : { '*': '0' }
+function defaultPaymentCaps(): Record<string, string> {
+  return { '*': '0' }
 }
 
 /**
@@ -694,6 +666,12 @@ export function loadConfig(env: NodeJS.ProcessEnv): AgenticWalletConfig {
   }
   const myidVerifyLinkTemplate = myidVerifyLinkOverride ?? deriveMyidVerifyLinkTemplate(network)
 
+  // A failure, not a warning: an OWNER_DID that is ignored would leave the agent reporting a different owner than the one set.
+  const ownerDid = opt('OWNER_DID')
+  if (ownerDid !== undefined && !isOwnerDid(ownerDid)) {
+    throw new Error(`agentic-wallet-mcp: OWNER_DID must be did:zid: followed by 64 lowercase hex characters, so "${ownerDid}" is refused.`)
+  }
+
   const explicitCaps = parsePaymentCaps(opt('MAX_PAYMENT_AMOUNT'), {
     resolveSymbol: (symbol) => resolveTokenAddress(symbol, network),
     onWarn: (message) => process.stderr.write(`agentic-wallet-mcp: ${message}\n`),
@@ -703,13 +681,13 @@ export function loadConfig(env: NodeJS.ProcessEnv): AgenticWalletConfig {
     walletBeUrl: stripTrailingSlash(opt('WALLET_BE_URL') ?? deriveWalletBeUrl(network)),
     oid4vpBaseUrl: resolvedAvgBaseUrl ?? (oid4vpBaseUrlOverride === undefined ? undefined : stripTrailingSlash(oid4vpBaseUrlOverride)),
     avgBaseUrl: resolvedAvgBaseUrl,
-    ...(avgBaseUrl || oid4vpBaseUrlOverride ? { verifierPin: stripTrailingSlash((avgBaseUrl || oid4vpBaseUrlOverride) as string) } : {}),
     registryBaseUrl: stripTrailingSlash(registryBaseUrl ?? deriveRegistryBaseUrl(network)),
     mbiBaseUrl: stripTrailingSlash(opt('MBI_BASE_URL') ?? deriveMbiBaseUrl(network)),
     network,
     stateDir: stripTrailingSlash(opt('ZETRIX_WALLET_STATE_DIR') ?? join(homedir(), '.agentic-wallet-mcp')),
     zetrixAddress: opt('ZETRIX_ADDRESS'),
     holderDid: opt('HOLDER_DID'),
+    ...(ownerDid !== undefined ? { ownerDid } : {}),
     hsmPassword: req(
       'HSM_PASSWORD',
       'the server is normally started through main(), which generates a password when none exists — ' +
@@ -734,21 +712,33 @@ export function loadConfig(env: NodeJS.ProcessEnv): AgenticWalletConfig {
         : derivePolicyWriteUrl(network),
     policyTemplateAddress: opt('POLICY_TEMPLATE_ADDRESS') ?? derivePolicyTemplateAddress(network),
     policyTemplatePublisher: opt('POLICY_TEMPLATE_PUBLISHER') ?? derivePolicyTemplatePublisher(network),
-    // An unset cap is a small default, not "spend anything": 1 JMYR per call and every other asset refused (on
-    // both networks). A wallet that starts with no configuration can still be made to pay up to that amount to a hostile x402
-    // challenge, per call and with no running total. Raising it is a deliberate act, and so is lowering it.
+    // An unset cap pays nothing: {"*":"0"} on both networks, so a wallet nobody configured cannot be made to pay
+    // a hostile x402 challenge. Free issuance still works (a 0 amount passes a 0 cap). The owner opts in to paid calls by
+    // setting MAX_PAYMENT_AMOUNT.
     //
     // An explicit MAX_PAYMENT_AMOUNT governs BOTH caps below — a user who sets a limit means it everywhere, and it is never
-    // bypassed by a spending policy. The two defaults are the same today; the two functions stay separate so they can differ
-    // again if the two surfaces come to carry different risk.
-    maxPaymentAmount: explicitCaps ?? defaultPaymentCaps(network),
+    // bypassed by a spending policy. The two fields stay separate so the two surfaces can carry different defaults again.
+    maxPaymentAmount: explicitCaps ?? defaultPaymentCaps(),
     paymentCapsExplicit: explicitCaps !== undefined,
-    credentialIssuanceCaps: explicitCaps ?? defaultCredentialIssuanceCaps(network),
+    credentialIssuanceCaps: explicitCaps ?? defaultPaymentCaps(),
     ssivcBaseUrl: (() => {
       const v = opt('SSIVC_BASE_URL') ?? deriveSsivcBaseUrl(network)
       return v ? stripTrailingSlash(v) : undefined
     })(),
-    aiBirthcertVerifiedTemplateId: opt('AI_BIRTHCERT_VERIFIED_TEMPLATE_ID') ?? deriveAiBirthcertVerifiedTemplateId(network),
+    // the legacy AI_BIRTHCERT_ name is still read, with a warning; the new name wins when both are set.
+    agentCertVerifiedTemplateId: (() => {
+      const current = opt('AGENT_CERT_VERIFIED_TEMPLATE_ID')
+      const legacy = opt('AI_BIRTHCERT_VERIFIED_TEMPLATE_ID')
+      if (legacy) {
+        process.stderr.write(
+          'agentic-wallet-mcp: AI_BIRTHCERT_VERIFIED_TEMPLATE_ID ' +
+            (current
+              ? 'is ignored because AGENT_CERT_VERIFIED_TEMPLATE_ID is set. The old name is deprecated; remove it.\n'
+              : 'is deprecated and will be removed in a later release; use AGENT_CERT_VERIFIED_TEMPLATE_ID.\n'),
+        )
+      }
+      return current ?? legacy ?? deriveAgentCertVerifiedTemplateId(network)
+    })(),
     // Unrecognised values fall back to the default rather than throwing — a typo here must not
     // brick startup, and 'sponsored' is always attemptable thanks to Task 5's self-pay fallback.
     gasPreference: env.GAS_PREFERENCE === 'self' ? 'self' : 'sponsored',
@@ -769,8 +759,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): AgenticWalletConfig {
       const budget = Number.isInteger(ms) && ms > 0 ? ms : 90_000
       if (budget > SETTLEMENT_WAIT_BUDGET_WARN_MS) {
         process.stderr.write(
-          `agentic-wallet-mcp: SETTLEMENT_WAIT_BUDGET_MS is ${budget}ms — request_ai_birthcert_verification ` +
-            `and check_ai_birthcert_verification can each block a caller for that long (the budget bounds ` +
+          `agentic-wallet-mcp: SETTLEMENT_WAIT_BUDGET_MS is ${budget}ms — request_agent_cert_verification ` +
+            `and check_agent_cert_verification can each block a caller for that long (the budget bounds ` +
             `both). Above ~${SETTLEMENT_WAIT_BUDGET_WARN_MS}ms this reinstates the long blocking call the ` +
             `90s default exists to prevent. Intended for temporary debugging only.\n`,
         )
@@ -789,5 +779,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): AgenticWalletConfig {
       const ms = Number(env.SETTLEMENT_STUCK_AFTER_MS)
       return Number.isInteger(ms) && ms > 0 ? ms : 86_400_000
     })(),
+    expiryReminders: parseExpiryReminders(env.EXPIRY_REMINDERS),
   }
 }

@@ -1,27 +1,23 @@
 /**
- * Reads what a proof request asks for, and cancels one, at the verification gateway (AVG) the proof request names.
+ * Reads what a proof request asks for, and cancels one, at the verifier this wallet presents to (the verification gateway).
  *
- * prove_identity needs the claims and the service BEFORE any proof is built: the service's did:zid to look its card up in the
- * registry, and its name and the claims to ask the owner first. The x401 client fetches the same definition
- * inside `respondToChallenge` but keeps neither the service nor a way to stop in between, so the wallet reads it once on its own.
- * The gateway's GET has no side effects, so reading it twice is safe.
+ * prove_identity needs the claims and the service name BEFORE any proof is built, so it can ask the owner first. The x401 client
+ * fetches the same definition inside `respondToChallenge` but keeps neither the service nor a way to stop in between, so the
+ * wallet reads it once on its own. The gateway's GET has no side effects, so reading it twice is safe.
  *
- * The AVG here is named by the service's header and not yet checked when `preview` runs, so the read is kept harmless: a GET with
- * no credentials and no wallet headers, no redirects followed, a time limit and a size limit that holds while the body is read
- * (bounded-body.ts). The caller has already refused anything that is not https, and any private or link-local IP literal
- * (plain http and loopback only off mainnet; see avg-host.ts).
+ * The read is kept harmless: a GET with no credentials and no wallet headers, no redirects followed, a time limit and a size
+ * limit that holds while the body is read (bounded-body.ts).
  *
  * The cancel is used when the owner says no: the request is closed at once instead of being left open until it expires.
  */
 import { ProveRefusal } from '../orchestrator/prove-refusal.js'
 import { BodyTooLargeError, readBoundedText } from './bounded-body.js'
+import { verifierBaseUrl } from '../x401-audience.js'
 
 export interface PresentationPreview {
   credentialQuery: unknown
   /** The service's name as the gateway serves it; undefined when the verifier sends none. */
   serviceName?: string
-  /** The service's did:zid as the gateway serves it; undefined when the verifier sends none. */
-  serviceDid?: string
   /** The correlation value the gateway wants back on a cancel. */
   state?: string
 }
@@ -99,11 +95,9 @@ export function createAvgPresentationClient(opts: {
       }
       const expiresAt = text(obj.expires_at)
       if (expiresAt !== undefined && Date.parse(expiresAt) <= now()) throw new ProveRefusal('PROOF_REQUEST_EXPIRED', EXPIRED)
-      const service = isRecord(obj.service) ? obj.service : undefined
       return {
         credentialQuery: obj.credential_query,
-        serviceName: text(service?.name),
-        serviceDid: text(service?.did),
+        serviceName: isRecord(obj.service) ? text(obj.service.name) : undefined,
         state: text(obj.state),
       }
     },
@@ -135,9 +129,10 @@ export function isExpiredRequestError(err: unknown): boolean {
 export const PROOF_REQUEST_EXPIRED_MESSAGE = EXPIRED
 
 /**
- * The client for the AVG a proof request names (its base, as read by `proofRequestTarget`). Built per request, since each
- * service's requests may name a different AVG; prove_identity checks that AVG against the registry before anything is presented.
+ * The client for the verifier this wallet presents to: the same address the x401 client resolves, so the request read here is the
+ * one the proof is built for. Undefined only when no verifier address resolves, in which case the x401 client cannot present either.
  */
-export function avgPresentationClientAt(baseUrl: string): AvgPresentationClient {
-  return createAvgPresentationClient({ baseUrl })
+export function avgPresentationClientFor(config: { oid4vpBaseUrl?: string; network: string }): AvgPresentationClient | undefined {
+  const baseUrl = verifierBaseUrl(config)
+  return baseUrl === undefined ? undefined : createAvgPresentationClient({ baseUrl })
 }

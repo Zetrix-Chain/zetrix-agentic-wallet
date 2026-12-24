@@ -8,8 +8,8 @@ any configuration.
 
 - The wallet **creates its own account and password**. You never type either. That also means the
   credentials exist only on this machine — [back them up](#backing-up-your-wallet).
-- Out of the box it will pay **exactly one thing**: the AI Birthcert credential fee of 1 JMYR, per
-  payment. Anything else is declined until you [set a spending limit](#setting-your-spending-limit).
+- Out of the box it **pays nothing**. Free credentials still work; anything with a fee is declined
+  until you [set a spending limit](#setting-your-spending-limit).
 
 ---
 
@@ -26,7 +26,7 @@ Check it worked:
 ```bash
 openclaw plugins list          # zetrix-agentic-wallet, enabled
 openclaw mcp doctor            # zetrix-agentic-wallet: ok
-openclaw mcp probe zetrix-agentic-wallet   # 23 tools
+openclaw mcp probe zetrix-agentic-wallet   # 29 tools
 ```
 
 Nothing else is needed. No `npx`, no account signup, no password, no MCP configuration.
@@ -66,7 +66,7 @@ Other things that work straight away, all free:
 | Showing a person a link and QR code to verify the agent in the MyID wallet | no |
 | **Fetching a resource that charges per use** | **yes** |
 | **Obtaining a verifiable credential** | **yes** |
-| **Starting a Verified AI Birthcert check (owner identity verification via MyDigital ID)** | **yes** |
+| **Starting a Verified Agent Cert check (owner identity verification)** | **yes** |
 | **Setting, changing or removing a spending policy on chain** | **yes** (a fee, or only network gas if you pay it yourself; quoted before you pay; removing one is free) |
 
 The paid actions are refused until you set a limit.
@@ -79,19 +79,23 @@ the wallet says it could not check; that is not the same as the credential being
 
 ## Setting your spending limit
 
-Leave this empty and the wallet uses its own default: **1 JMYR per payment, and nothing in any other
-token**, on testnet and on mainnet. That is enough to get your first credential without configuring
-anything. It applies to whatever the wallet pays, including a website the agent pays for with
-`pay_and_fetch`, and it is a limit per payment with no running total: several payments of up to 1 JMYR
-can each go through. The agent is told to ask you before every payment, but the limit is the only
-thing that stops a payment the agent should not have made.
+Leave this empty and the wallet uses its own default: **it pays nothing**, in any token,
+on testnet and on mainnet. Free credentials still work, because nothing is paid for them. Anything with a fee —
+a paid credential, the Verified Agent Cert fee (1 JMYR), a website the agent pays for with
+`pay_and_fetch` — is declined, and the message tells you the exact limit to add.
 
-Set a limit here when you want the wallet to pay for more than that.
+Set a limit here to let the wallet pay. For example `{"JMYR":"1000000","*":"0"}` allows up to 1 JMYR
+per payment and nothing in any other token. It is a limit per payment with no running total: several
+payments of up to that amount can each go through. The agent is told to ask you before every payment,
+but the limit is the only thing that stops a payment the agent should not have made.
+
+> **Changed in 1.1.0.** Earlier versions allowed 1 JMYR per payment when this was empty. If you relied
+> on that to buy the Verified Agent Cert or another paid credential, set the limit above.
 
 > **Upgrading from an older version?** Versions before 0.3.3 shipped a "refuse everything" limit and
 > asked you to replace it. If you still have that value — a limit of `{"*":"0"}` and nothing else —
-> the plugin now clears it for you on startup and falls back to the default above. You do not need to
-> do anything. To genuinely refuse every payment, name a token as well, e.g. `{"*":"0","JMYR":"0"}`.
+> the plugin clears it on startup and falls back to the default above, which now refuses every payment
+> too, so the result is the same.
 
 ### Through the dashboard
 
@@ -173,7 +177,7 @@ past it, and neither can a website. If a payment exceeds the limit it is refused
 tell you so rather than retrying.
 
 This holds for a limit you set yourself in `maxPaymentAmount`: nothing replaces it. If you leave it unset, the wallet applies a default
-(1 JMYR per call), and a spending policy you set on chain for a token **replaces that default for that token** (see "Spending policy on
+(nothing above 0), and a spending policy you set on chain for a token **replaces that default for that token** (see "Spending policy on
 chain" below).
 
 > ⚠️ **Set this through the plugin settings, not by editing `openclaw.json` directly.** The plugin
@@ -203,11 +207,11 @@ enforcement switched on**, so it can hold limits the wallet alone cannot, such a
 
 ---
 
-## Getting an AI Birthcert
+## Getting an Agent Cert
 
-There are two kinds. **Basic** is self-declared by the agent, with no check of the owner's identity: it is quick and shows only the agent's username. **Verified** confirms the owner's identity through MyDigital ID: the owner completes a check in the MyDigital ID app, and the agent name must be unique. Whether there is a fee is shown by the agent's readiness check before it asks for anything. When there is one, it is paid up front and the name is only checked after payment, so a name that turns out to be taken is refused late; when there is not, nothing is paid and the session starts straight away.
+There are two kinds. **Basic** is self-declared by the agent, with no check of the owner's identity: it is quick and shows only the agent's username. **Verified** confirms the owner's identity: the owner opens a link and picks there how to be checked, with MyDigital ID or Onfido, and the agent name must be unique. Whether there is a fee is shown by the agent's readiness check before it asks for anything. When there is one, it is paid up front and the name is only checked after payment, so a name that turns out to be taken is refused late; when there is not, nothing is paid and the session starts straight away.
 
-If you ask for an AI Birthcert without saying which, the agent first checks what the wallet already holds, explains the difference, and asks which you prefer; it offers only the kind you do not already have. If you want both, it issues them one after the other, Basic first. If you give it a name, it uses that name as you gave it and does not ask for it again (if it suggests a tidier form it waits for your yes first). If the Verified kind is unavailable (for example the issuing service cannot be reached), the agent says so and offers only Basic.
+If you ask for an Agent Cert without saying which, the agent first checks what the wallet already holds, explains the difference, and asks which you prefer; it offers only the kind you do not already have. If you want both, it issues them one after the other, Basic first. If you give it a name, it uses that name as you gave it and does not ask for it again (if it suggests a tidier form it waits for your yes first). If the Verified kind is unavailable (for example the issuing service cannot be reached), the agent says so and offers only Basic.
 
 **A paid credential asks before it pays.** When a credential costs something, the agent first tells you the price (and says when network gas is paid on top) and waits for your yes. Nothing is paid on the first request. Your yes covers only that price, for that request, for about 10 minutes, and pays once: if the price or the request changes, or the time runs out, the agent asks again. A free credential, one you already hold, and a verification link that reuses an earlier payment need no yes.
 
@@ -252,7 +256,7 @@ only thing that can authorise payments from your account. If you lose this machi
 account and anything in it are **gone permanently** — nobody can recover it, including us.
 
 ```bash
-npx agentic-wallet-mcp@1.0.2 export-credentials
+npx agentic-wallet-mcp@1.1.0 export-credentials
 ```
 
 Run it in your own terminal window. It prints your address, DID and password. Store them somewhere
@@ -274,10 +278,9 @@ Before you do:
 
 - **Back up your wallet** (above) if you have not already
 - **Review your spending limit** — the same number now means real money
-- **Mainnet issues the Agent Cert templates, Basic and Verified, like testnet.** The Verified one needs no setting: the
-  wallet uses the production issuing service, the MyID verification link and the mainnet template. An AI Birthcert issued on
-  mainnet before the change and already held by the wallet keeps working: it is still found, shown and presented, and can be
-  renewed as a Verified Agent Cert.
+- **Mainnet issues the Agent Cert, Basic and Verified.** The Verified one needs no setting: the wallet uses the production
+  issuing service and the MyID verification link. A certificate from
+  before the Agent Cert is no longer accepted: the wallet does not show or present it, so get a new Agent Cert.
 - **Spending policies work on mainnet too**, with the same steps; the policy contracts and the write service are built in. The fee is
   real money, and a policy is enforced by the signing service, so check with your operator that it is switched on before you rely on it.
 - Note that mainnet uses a **different account** from your testnet one. The wallet keeps one saved account per network (`account.testnet.json` and `account.mainnet.json` in the state folder), so changing the network setting picks up the right one, and the first start on mainnet creates a new account there. An account saved by an older version (`account.json`) is placed on its network automatically and left in place

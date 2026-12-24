@@ -21,6 +21,10 @@ export class MbiError extends Error {
    * one. Undefined when the body carries no numeric `status`.
    */
   mbiStatus?: number
+  /** The response `data` when the body carries one: MBI's 1002 per-credential list `{ queryId, vcId, code, message }[]`. */
+  details?: unknown
+  /** True when no HTTP response came back at all (network failure or timeout), as opposed to MBI answering with an error. */
+  unreachable?: boolean
   constructor(message: string, httpStatus?: number, mbiStatus?: number) {
     super(message)
     this.name = 'MbiError'
@@ -86,7 +90,7 @@ export interface MbiStatus {
  */
 export type MbiRequestSigner = (message: string) => Promise<{ signBlob: string; publicKey: string }>
 
-export interface MbiVpCreateBody {
+export interface MbiVpSingleCreateBody {
   vc: unknown
   revealAttributes: string[]
   rangeProof?: unknown
@@ -99,9 +103,20 @@ export interface MbiVpCreateBody {
   audience?: string
 }
 
+/** Several credentials in one VP (MBI accepts 1 to 5 entries). Nonce and audience are required; there is no top-level revealAttributes or rangeProof. */
+export interface MbiVpMultiCreateBody {
+  credentials: Array<{ queryId: string; vc: unknown; revealAttributes: string[] }>
+  nonce: string
+  audience: string
+}
+
+export type MbiVpCreateBody = MbiVpSingleCreateBody | MbiVpMultiCreateBody
+
 export interface MbiVpCreateResult {
   blobId: string
   blob: string
+  /** How many credentials the blob covers, when MBI says. */
+  credentialCount?: number
 }
 
 export interface MbiVpSubmitBody {
@@ -234,6 +249,25 @@ export class MbiClient {
   }
 
   /**
+   * POST /v1/vc/ext/revoke — holder-authenticated revoke of a credential the caller holds. Idempotent on MBI's side.
+   * A 404 means MBI has no such credential for this holder ("not found or not ours"); it is an error, never "already revoked".
+   */
+  async revoke(vcId: string, reason: string, sign: MbiRequestSigner): Promise<{ eventId?: string }> {
+    const res = await this.signedFetch('POST', '/v1/vc/ext/revoke', { vcId, reason }, sign)
+    if (!res.ok) {
+      const err = await this.error(res, 'vc/ext/revoke failed')
+      if (res.status === 404) {
+        const notOurs = new MbiError(`MBI vc/ext/revoke: credential not found or not ours (${vcId}) — ${err.message}`, 404, err.mbiStatus)
+        notOurs.details = err.details
+        throw notOurs
+      }
+      throw err
+    }
+    const data = await this.unwrap<{ eventId?: string } | null | undefined>(res)
+    return typeof data?.eventId === 'string' && data.eventId !== '' ? { eventId: data.eventId } : {}
+  }
+
+  /**
    * POST /v1/vc/ext/revoke/status — has the issuer revoked this credential? Holder-authenticated like the other `/ext` calls.
    *
    * MBI's response field is the Java `isRevoked`. Jackson serialises a boolean property of that name as `revoked`, and a build
@@ -273,7 +307,7 @@ export class MbiClient {
     // one (`raw.data` is the array) and the originally-documented one (`raw` itself is the array),
     // rather than trusting unwrap's bare type cast — so a genuinely malformed envelope still fails
     // cleanly instead of crashing the caller with a raw TypeError (e.g.
-    // checkAiBirthcertVerification's entries.find).
+    // checkAgentCertVerification's entries.find).
     const nested = raw !== null && typeof raw === 'object' ? (raw as Record<string, unknown>).data : undefined
     const data = Array.isArray(raw) ? raw : Array.isArray(nested) ? nested : undefined
     if (!data) {
@@ -347,7 +381,9 @@ export class MbiClient {
       if (redirect === 'error' && /redirect/i.test(cause)) {
         throw new MbiError(`MBI ${path} answered with a redirect, which is not followed for signed requests; check MBI_BASE_URL`)
       }
-      throw new MbiError(`MBI ${path} request failed: ${(e as Error).message}`)
+      const err = new MbiError(`MBI ${path} request failed: ${(e as Error).message}`)
+      err.unreachable = true
+      throw err
     })
   }
 
@@ -363,8 +399,10 @@ export class MbiClient {
     const text = await res.text().catch(() => '')
     let msg = text
     let mbiStatus: number | undefined
+    let details: unknown
     try {
-      const j = JSON.parse(text) as { message?: string; error?: string; status?: unknown }
+      const j = JSON.parse(text) as { message?: string; error?: string; status?: unknown; data?: unknown }
+      if (j.data !== undefined && j.data !== null) details = j.data
       // MBI's ResponseWrapper `status` is its own code (e.g. 4006 vs 4012), not the HTTP status.
       // Callers branch on it, so keep it structured instead of only inside the message string.
       if (typeof j.status === 'number') mbiStatus = j.status
@@ -376,6 +414,8 @@ export class MbiClient {
     } catch {
       /* keep raw text */
     }
-    return new MbiError(`MBI ${context} — HTTP ${res.status}: ${msg}`, res.status, mbiStatus)
+    const err = new MbiError(`MBI ${context} — HTTP ${res.status}: ${msg}`, res.status, mbiStatus)
+    if (details !== undefined) err.details = details
+    return err
   }
 }

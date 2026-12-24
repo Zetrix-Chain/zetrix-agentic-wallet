@@ -12,7 +12,7 @@ const BAD: [string, unknown][] = [
   ['whitespace-only', '   '],
   ['a number', 123],
   ['null', null],
-  ['an array', ['verified_ai_birthcert']],
+  ['an array', ['verified_agent_cert']],
 ]
 
 function makeDeps() {
@@ -21,17 +21,17 @@ function makeDeps() {
   const mbi = { applyChallenge: vi.fn(), applySettle: vi.fn() }
   const pay = vi.fn()
   const sign = vi.fn()
-  const verifyAiBirthcert = { request: vi.fn() }
+  const verifyAgentCert = { request: vi.fn() }
   const deps = {
     config: { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:testnet' },
     makeWallet: vi.fn() as never,
     payer: vi.fn(),
     subscribeDeps: { mbi: mbi as never, sign, pay, holderDid: 'did:zid:h', resolveTemplateFields },
     queryTokenBalance,
-    verifyAiBirthcert,
+    verifyAgentCert,
   }
   // Every seam that would fetch, price, sign or pay: none of them may be touched.
-  const untouched = [queryTokenBalance, resolveTemplateFields, mbi.applyChallenge, mbi.applySettle, pay, sign, verifyAiBirthcert.request]
+  const untouched = [queryTokenBalance, resolveTemplateFields, mbi.applyChallenge, mbi.applySettle, pay, sign, verifyAgentCert.request]
   return { tools: createTools(deps as never), untouched }
 }
 
@@ -41,9 +41,9 @@ describe('missingNameInput', () => {
   })
 
   it.each(BAD)('refuses a %s value, naming the field and what it accepts', (_label, value) => {
-    const msg = missingNameInput('credential', value, 'use "verified_ai_birthcert"')
+    const msg = missingNameInput('credential', value, 'use "verified_agent_cert"')
     expect(msg).toMatch(/^credential is required and must be a non-empty string/)
-    expect(msg).toContain('use "verified_ai_birthcert"')
+    expect(msg).toContain('use "verified_agent_cert"')
   })
 
   it('says what it got', () => {
@@ -63,7 +63,7 @@ describe('credential_preflight refuses a bad credential input', () => {
     expect(out.nextStep).toBe('resolve_blockers')
     expect(out.blockers).toHaveLength(1)
     expect(out.blockers[0]).toMatch(/^credential is required/)
-    expect(out.blockers[0]).toContain('verified_ai_birthcert')
+    expect(out.blockers[0]).toContain('verified_agent_cert')
     expect(out.blockers[0]).toContain('did:zid:')
     for (const fn of untouched) expect(fn).not.toHaveBeenCalled()
   })

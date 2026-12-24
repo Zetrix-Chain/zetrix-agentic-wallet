@@ -1,0 +1,171 @@
+{
+  "search": {
+    "items": [
+      {
+        "id": "3f2b8c1e-5d4a-4e7b-9c3d-2a1b0c9d8e7f",
+        "type": "agent_service",
+        "name": "Insurance Claim Agent",
+        "description": "Helps a customer file, track and appeal a motor insurance claim.",
+        "image": "https://claims-agent.example.com/logo.png",
+        "endpoint": "https://claims-agent.example.com/.well-known/agent-card.json",
+        "version": "1.1.0",
+        "capabilityTags": [
+          "insurance",
+          "claims",
+          "motor"
+        ],
+        "didZid": "did:zid:a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "didOan": "did:oan:Zx7Rk:Qm3TnR8vLw5XyKp2Dh7JcF4sBa9EuG6z",
+        "registryController": "Example Telco",
+        "serviceCertId": "did:zid:5e1f0c2a9b7d4e3f8a6c1b0d2e9f7a4c3b8d6e1f0a2c9b7d4e3f8a6c1b0d2e9f",
+        "agentCardUrl": "https://<public host>/v1/entries/3f2b8c1e-5d4a-4e7b-9c3d-2a1b0c9d8e7f/agent-card.json"
+      }
+    ],
+    "total": 1,
+    "limit": 10,
+    "offset": 0
+  },
+  "card": {
+    "type": "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
+    "name": "Insurance Claim Agent",
+    "description": "Helps a customer file, track and appeal a motor insurance claim.",
+    "image": "https://claims-agent.example.com/logo.png",
+    "services": [
+      {
+        "name": "A2A",
+        "endpoint": "https://claims-agent.example.com/.well-known/agent-card.json",
+        "version": "1.1.0"
+      },
+      {
+        "name": "DID",
+        "endpoint": "did:zid:a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+      },
+      {
+        "name": "DID",
+        "endpoint": "did:oan:Zx7Rk:Qm3TnR8vLw5XyKp2Dh7JcF4sBa9EuG6z"
+      }
+    ],
+    "x402Support": true,
+    "active": true,
+    "registrations": [
+      {
+        "agentId": "3f2b8c1e-5d4a-4e7b-9c3d-2a1b0c9d8e7f",
+        "agentRegistry": "zep155:1234567890:ZTXexampleRegistryAddress0000000000001"
+      }
+    ],
+    "supportedTrust": [
+      "Service Cert",
+      "tee-attestation"
+    ],
+    "zetrix": {
+      "entryType": "agent_service",
+      "listingState": "Listed",
+      "registryController": "Example Telco",
+      "version": "1.1.0",
+      "capabilityTags": [
+        "insurance",
+        "claims",
+        "motor"
+      ],
+      "tierSettings": {
+        "tier0": {
+          "agentCert": "either",
+          "idIssuers": [
+            "mydigitalid",
+            "onfido"
+          ]
+        },
+        "tier3": {
+          "agentCert": "verified",
+          "idIssuers": [
+            "mydigitalid",
+            "onfido"
+          ],
+          "idTypes": [
+            "NATIONAL_ID",
+            "PASSPORT"
+          ],
+          "issuingCountries": [
+            "MYS"
+          ],
+          "claims": [
+            "ownerIdType",
+            "issuingCountry",
+            "ownerName"
+          ],
+          "ageCheck": true
+        }
+      },
+      "minimumAge": 18,
+      "verifiedEndpoints": [
+        "https://claims-agent.example.com/.well-known/agent-card.json",
+        "https://claims-agent.example.com/v1/claims"
+      ],
+      "didZid": {
+        "did": "did:zid:a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "address": "ZTXexampleServiceAddress000000000000001",
+        "publicKey": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "resolver": "https://zid-resolver-sandbox.zetrix.com/1.0/identifiers/did:zid:a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+      },
+      "serviceCert": {
+        "reference": "did:zid:5e1f0c2a9b7d4e3f8a6c1b0d2e9f7a4c3b8d6e1f0a2c9b7d4e3f8a6c1b0d2e9f"
+      },
+      "policy": {
+        "templateDID": "did:zid:742974c192eb7f27a369efbd600a692ae6aeef85b89713c6feb75d293b79bd96",
+        "serviceVersion": "1.0.0",
+        "tier0": [
+          {
+            "tool": "GetQuote",
+            "endpoint": "/v1/quote",
+            "description": "Get a motor insurance quotation"
+          }
+        ],
+        "tier1": [],
+        "tier2": [],
+        "tier3": [
+          {
+            "tool": "BuyPolicy",
+            "endpoint": "/v1/policy",
+            "description": "Buy the quoted motor insurance policy for the owner",
+            "ownerSettings": {
+              "type": "object",
+              "properties": {
+                "maxPremium": {
+                  "type": "number",
+                  "description": "Most your agent can pay for one policy",
+                  "x-unit": "currency",
+                  "x-currency": "MYR"
+                },
+                "cover": {
+                  "type": "array",
+                  "description": "Which covers your agent can buy",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "THIRD_PARTY",
+                      "COMPREHENSIVE"
+                    ]
+                  },
+                  "uniqueItems": true
+                }
+              },
+              "required": [
+                "maxPremium",
+                "cover"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ],
+        "tier4": [],
+        "recovery": [
+          {
+            "tool": "StopAllAgents",
+            "endpoint": "/v1/agents/stop",
+            "description": "Stop every agent acting for the owner"
+          }
+        ]
+      }
+    }
+  }
+}

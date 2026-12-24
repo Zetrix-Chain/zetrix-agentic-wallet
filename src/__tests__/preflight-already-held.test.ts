@@ -1,22 +1,22 @@
 /**
  * "get me a verified birthcert" must not walk a user towards paying 1 JMYR for a credential they already hold.
  *
- * What happened: the wallet held a valid Verified AI Birthcert. The agent called credential_preflight, got "no blockers",
+ * What happened: the wallet held a valid Verified Agent Cert. The agent called credential_preflight, got "no blockers",
  * and went on to ask for an agent name. The only check for an existing credential lives in the PAID call
- * (request_ai_birthcert_verification), after the agent has already steered the user; the free quote path skips it on
+ * (request_agent_cert_verification), after the agent has already steered the user; the free quote path skips it on
  * purpose (so a price can be read while a session is in flight) and preflight never looked at what the wallet holds.
  *
  * So preflight now looks, locally and for free, and stops with "you already hold one" before anything is collected.
  */
 import { describe, it, expect, vi } from 'vitest'
-import { credentialPreflight, VERIFIED_AI_BIRTHCERT, type HeldCredential } from '../orchestrator/preflight'
+import { credentialPreflight, VERIFIED_AGENT_CERT, type HeldCredential } from '../orchestrator/preflight'
 import { createHeldCredentialFinder } from '../held-credential'
 import { createTools } from '../mcp-tools'
 import type { CachedVc, VcCacheStore } from '../clients/vc-cache'
 
 const JMYR = 'ZTX3WeinXtt28YMyr4vUZ14ddTgEMGeuc1e6b'
-const VERIFIED_ID = 'did:zid:6275ce616055a44632c86aeea9176232fb24f9a6c6d4fe0cf7c3f5de97ad2da4'
-const BASIC_TESTNET = 'did:zid:3156551c0f6c2eefe1980d8c4bc350650b928640ae767450cfaf45e774bc63aa'
+const VERIFIED_ID = 'did:zid:e5632efa730f2ab9e9939c4f45d5a9fa7f401c9e5782510bc6435e1224b9b526'
+const BASIC_TESTNET = 'did:zid:4f6de1238e749adcabc3302aa671bf263e8f65bf66e4b67f248731d8244f89d2'
 const NOW = new Date('2026-10-08T00:00:00.000Z')
 
 const balances = (byToken: Record<string, string>) =>
@@ -27,7 +27,7 @@ const balances = (byToken: Record<string, string>) =>
     return { token: symbol, balance: raw, decimals: 6, display: `${Number(raw) / 1e6} ${symbol}` }
   })
 
-const held: HeldCredential = { label: 'Verified AI Birthcert', vcId: 'did:zid:7ad1eaef', validUntil: '2027-09-28T00:00:00Z' }
+const held: HeldCredential = { label: 'Verified Agent Cert', vcId: 'did:zid:7ad1eaef', validUntil: '2027-09-28T00:00:00Z' }
 
 const deps = (over: Record<string, unknown> = {}) => ({
   quoteVerified: vi.fn().mockResolvedValue({ quote: { asset: JMYR, maxAmountRequired: '1000000', gasModel: 'sponsored' } }),
@@ -39,16 +39,16 @@ const deps = (over: Record<string, unknown> = {}) => ({
 
 describe('credentialPreflight when the wallet already holds the credential', () => {
   it('is NOT ready, says so first, and names what is held', async () => {
-    const out = await credentialPreflight(deps({ findHeld: vi.fn().mockResolvedValue(held) }) as never, { credential: VERIFIED_AI_BIRTHCERT })
+    const out = await credentialPreflight(deps({ findHeld: vi.fn().mockResolvedValue(held) }) as never, { credential: VERIFIED_AGENT_CERT })
 
     expect(out.ready).toBe(false)
-    expect(out.alreadyHeld).toMatchObject({ label: 'Verified AI Birthcert', vcId: 'did:zid:7ad1eaef', validUntil: '2027-09-28T00:00:00Z' })
-    expect(out.blockers[0]).toMatch(/already holds a valid Verified AI Birthcert/)
+    expect(out.alreadyHeld).toMatchObject({ label: 'Verified Agent Cert', vcId: 'did:zid:7ad1eaef', validUntil: '2027-09-28T00:00:00Z' })
+    expect(out.blockers[0]).toMatch(/already holds a valid Verified Agent Cert/)
     expect(out.blockers[0]).toMatch(/valid until 2027-09-28/)
   })
 
   it('says what buying another would do, and what to do instead', async () => {
-    const out = await credentialPreflight(deps({ findHeld: vi.fn().mockResolvedValue(held) }) as never, { credential: VERIFIED_AI_BIRTHCERT })
+    const out = await credentialPreflight(deps({ findHeld: vi.fn().mockResolvedValue(held) }) as never, { credential: VERIFIED_AGENT_CERT })
 
     expect(out.blockers[0]).toMatch(/REPLACE/)
     expect(out.blockers[0]).toMatch(/costs the fee/)
@@ -58,7 +58,7 @@ describe('credentialPreflight when the wallet already holds the credential', () 
   it('stops before any price is read: nothing is quoted, nothing is balanced, nothing is asked of a service', async () => {
     const d = deps({ findHeld: vi.fn().mockResolvedValue(held) })
 
-    const out = await credentialPreflight(d as never, { credential: VERIFIED_AI_BIRTHCERT })
+    const out = await credentialPreflight(d as never, { credential: VERIFIED_AGENT_CERT })
 
     expect(d.quoteVerified).not.toHaveBeenCalled()
     expect(d.queryTokenBalance).not.toHaveBeenCalled()
@@ -67,12 +67,12 @@ describe('credentialPreflight when the wallet already holds the credential', () 
   })
 
   it('also blocks a template credential that is already held', async () => {
-    const d = deps({ findHeld: vi.fn().mockResolvedValue({ label: 'Basic AI Birthcert', vcId: 'did:zid:basic' }) })
+    const d = deps({ findHeld: vi.fn().mockResolvedValue({ label: 'Basic Agent Cert', vcId: 'did:zid:basic' }) })
 
     const out = await credentialPreflight(d as never, { credential: BASIC_TESTNET })
 
     expect(out.ready).toBe(false)
-    expect(out.alreadyHeld?.label).toBe('Basic AI Birthcert')
+    expect(out.alreadyHeld?.label).toBe('Basic Agent Cert')
     expect(d.quoteTemplate).not.toHaveBeenCalled()
   })
 
@@ -88,18 +88,18 @@ describe('credentialPreflight when the wallet already holds the credential', () 
     it('with replacing: true it is priced as usual, and the held credential is still named', async () => {
       const d = deps({ findHeld: vi.fn().mockResolvedValue(held) })
 
-      const out = await credentialPreflight(d as never, { credential: VERIFIED_AI_BIRTHCERT, replacing: true })
+      const out = await credentialPreflight(d as never, { credential: VERIFIED_AGENT_CERT, replacing: true })
 
       expect(out.ready).toBe(true)
       expect(out.blockers).toEqual([])
       expect(out.fee).toBeDefined()
-      expect(out.alreadyHeld).toMatchObject({ label: 'Verified AI Birthcert', replacing: true })
+      expect(out.alreadyHeld).toMatchObject({ label: 'Verified Agent Cert', replacing: true })
       expect(d.quoteVerified).toHaveBeenCalled()
     })
 
     it.each([['true'], [1], ['yes']])('does not treat replacing %j as a yes', async (replacing) => {
       const out = await credentialPreflight(deps({ findHeld: vi.fn().mockResolvedValue(held) }) as never, {
-        credential: VERIFIED_AI_BIRTHCERT,
+        credential: VERIFIED_AGENT_CERT,
         replacing: replacing as never,
       })
 
@@ -109,20 +109,20 @@ describe('credentialPreflight when the wallet already holds the credential', () 
 
   describe('and when it does not', () => {
     it('is unchanged when nothing is held', async () => {
-      const out = await credentialPreflight(deps({ findHeld: vi.fn().mockResolvedValue(undefined) }) as never, { credential: VERIFIED_AI_BIRTHCERT })
+      const out = await credentialPreflight(deps({ findHeld: vi.fn().mockResolvedValue(undefined) }) as never, { credential: VERIFIED_AGENT_CERT })
 
       expect(out.ready).toBe(true)
       expect(out.alreadyHeld).toBeUndefined()
     })
 
     it('is unchanged when no lookup is wired', async () => {
-      const out = await credentialPreflight(deps() as never, { credential: VERIFIED_AI_BIRTHCERT })
+      const out = await credentialPreflight(deps() as never, { credential: VERIFIED_AGENT_CERT })
 
       expect(out.ready).toBe(true)
     })
 
     it('says what it could not check when the lookup fails, and never reports that nothing is held', async () => {
-      const out = await credentialPreflight(deps({ findHeld: vi.fn().mockRejectedValue(new Error('disk gone')) }) as never, { credential: VERIFIED_AI_BIRTHCERT })
+      const out = await credentialPreflight(deps({ findHeld: vi.fn().mockRejectedValue(new Error('disk gone')) }) as never, { credential: VERIFIED_AGENT_CERT })
 
       expect(out.alreadyHeld).toBeUndefined()
       expect(out.notChecked.join(' ')).toMatch(/Whether this wallet already holds one could not be checked/)
@@ -130,7 +130,7 @@ describe('credentialPreflight when the wallet already holds the credential', () 
     })
 
     it('says that preflight only looks at what the wallet has saved', async () => {
-      const out = await credentialPreflight(deps({ findHeld: vi.fn().mockResolvedValue(undefined) }) as never, { credential: VERIFIED_AI_BIRTHCERT })
+      const out = await credentialPreflight(deps({ findHeld: vi.fn().mockResolvedValue(undefined) }) as never, { credential: VERIFIED_AGENT_CERT })
 
       expect(out.notChecked.join(' ')).toMatch(/only looks at credentials this wallet has already saved/)
     })
@@ -149,22 +149,23 @@ describe('createHeldCredentialFinder', () => {
   const cacheOf = (...entries: CachedVc[]): VcCacheStore => ({
     get: async (id) => entries.find((e) => e.templateId === id) ?? null,
     set: async () => undefined,
+    remove: async () => undefined,
     list: async () => entries,
   })
   const finder = (cache: VcCacheStore, over: Partial<Parameters<typeof createHeldCredentialFinder>[0]> = {}) =>
     createHeldCredentialFinder({ cache, network: 'zetrix:testnet', verifiedTemplateId: VERIFIED_ID, now: () => NOW, ...over })
 
-  it('finds a valid Verified AI Birthcert under its own template', async () => {
-    const r = await finder(cacheOf(entry()))(VERIFIED_AI_BIRTHCERT)
+  it('finds a valid Verified Agent Cert under its own template', async () => {
+    const r = await finder(cacheOf(entry()))(VERIFIED_AGENT_CERT)
 
-    expect(r).toEqual({ label: 'Verified AI Birthcert', vcId: 'did:zid:7ad1eaef', validUntil: '2027-09-28T00:00:00Z' })
+    expect(r).toEqual({ label: 'Verified Agent Cert', vcId: 'did:zid:7ad1eaef', validUntil: '2027-09-28T00:00:00Z' })
   })
 
-  it('finds a valid Basic AI Birthcert by its name or its template id', async () => {
+  it('finds a valid Basic Agent Cert by its name or its template id', async () => {
     const cache = cacheOf(entry({ templateId: BASIC_TESTNET, vcId: 'did:zid:basic' }))
 
-    expect((await finder(cache)('AI Birthcert'))?.label).toBe('Basic AI Birthcert')
-    expect((await finder(cache)(BASIC_TESTNET))?.label).toBe('Basic AI Birthcert')
+    expect((await finder(cache)('Agent Cert'))?.label).toBe('Basic Agent Cert')
+    expect((await finder(cache)(BASIC_TESTNET))?.label).toBe('Basic Agent Cert')
   })
 
   it('does not count an expired template credential as held: buying a new one is right', async () => {
@@ -173,35 +174,35 @@ describe('createHeldCredentialFinder', () => {
     expect(r).toBeUndefined()
   })
 
-  // Review round 1: a new Verified one replaces the expired one, and SSIVC prices a replacement as one.
-  it('reports an expired Verified AI Birthcert as expired, so preflight can price its replacement', async () => {
-    const r = await finder(cacheOf(entry({ validUntil: '2026-01-01T00:00:00Z' })))(VERIFIED_AI_BIRTHCERT)
+  // Review round 1: a new Verified one replaces the expired one, and SSIVC prices a replacement as one (BR-07).
+  it('reports an expired Verified Agent Cert as expired, so preflight can price its replacement', async () => {
+    const r = await finder(cacheOf(entry({ validUntil: '2026-01-01T00:00:00Z' })))(VERIFIED_AGENT_CERT)
 
-    expect(r).toEqual({ label: 'Verified AI Birthcert', vcId: 'did:zid:7ad1eaef', validUntil: '2026-01-01T00:00:00Z', expired: true })
+    expect(r).toEqual({ label: 'Verified Agent Cert', vcId: 'did:zid:7ad1eaef', validUntil: '2026-01-01T00:00:00Z', expired: true })
   })
 
-  it('does not report an expired Verified AI Birthcert it cannot name', async () => {
-    const r = await finder(cacheOf(entry({ vcId: undefined, validUntil: '2026-01-01T00:00:00Z' })))(VERIFIED_AI_BIRTHCERT)
+  it('does not report an expired Verified Agent Cert it cannot name', async () => {
+    const r = await finder(cacheOf(entry({ vcId: undefined, validUntil: '2026-01-01T00:00:00Z' })))(VERIFIED_AGENT_CERT)
 
     expect(r).toBeUndefined()
   })
 
   it('does not mistake a credential of another template for this one', async () => {
-    const r = await finder(cacheOf(entry({ templateId: BASIC_TESTNET })))(VERIFIED_AI_BIRTHCERT)
+    const r = await finder(cacheOf(entry({ templateId: BASIC_TESTNET })))(VERIFIED_AGENT_CERT)
 
     expect(r).toBeUndefined()
   })
 
   it('finds nothing for the Verified credential where its template id is not known (mainnet), rather than guessing', async () => {
-    const r = await finder(cacheOf(entry()), { verifiedTemplateId: undefined })(VERIFIED_AI_BIRTHCERT)
+    const r = await finder(cacheOf(entry()), { verifiedTemplateId: undefined })(VERIFIED_AGENT_CERT)
 
     expect(r).toBeUndefined()
   })
 
   it('treats a credential with no recorded expiry as valid', async () => {
-    const r = await finder(cacheOf(entry({ validUntil: undefined })))(VERIFIED_AI_BIRTHCERT)
+    const r = await finder(cacheOf(entry({ validUntil: undefined })))(VERIFIED_AGENT_CERT)
 
-    expect(r).toMatchObject({ label: 'Verified AI Birthcert' })
+    expect(r).toMatchObject({ label: 'Verified Agent Cert' })
   })
 
   it('names a credential of any other template by that template', async () => {
@@ -219,7 +220,7 @@ describe('credential_preflight, as the agent calls it', () => {
       config: { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:testnet' },
       queryTokenBalance: balances({ [JMYR]: '5000000', ZTX: '2000000' }),
       paymentCaps: { [JMYR]: '5000000', '*': '0' },
-      verifyAiBirthcert: {
+      verifyAgentCert: {
         request: vi.fn().mockResolvedValue({ quote: { asset: JMYR, maxAmountRequired: '1000000', gasModel: 'sponsored' } }),
         check: vi.fn(),
         clearStuckReceipt: vi.fn(),
@@ -227,20 +228,20 @@ describe('credential_preflight, as the agent calls it', () => {
       findHeldCredential,
     } as never)
 
-  it('answers "you already hold it" for the Verified AI Birthcert, before any price is read', async () => {
+  it('answers "you already hold it" for the Verified Agent Cert, before any price is read', async () => {
     const tools = toolsWith(vi.fn().mockResolvedValue(held))
 
-    const out = (await tools.credential_preflight({ credential: VERIFIED_AI_BIRTHCERT })) as { ready: boolean; alreadyHeld?: unknown; blockers: string[] }
+    const out = (await tools.credential_preflight({ credential: VERIFIED_AGENT_CERT })) as { ready: boolean; alreadyHeld?: unknown; blockers: string[] }
 
     expect(out.ready).toBe(false)
-    expect(out.alreadyHeld).toMatchObject({ label: 'Verified AI Birthcert' })
-    expect(out.blockers[0]).toMatch(/already holds a valid Verified AI Birthcert/)
+    expect(out.alreadyHeld).toMatchObject({ label: 'Verified Agent Cert' })
+    expect(out.blockers[0]).toMatch(/already holds a valid Verified Agent Cert/)
   })
 
   it('passes replacing through', async () => {
     const tools = toolsWith(vi.fn().mockResolvedValue(held))
 
-    const out = (await tools.credential_preflight({ credential: VERIFIED_AI_BIRTHCERT, replacing: true })) as { ready: boolean }
+    const out = (await tools.credential_preflight({ credential: VERIFIED_AGENT_CERT, replacing: true })) as { ready: boolean }
 
     expect(out.ready).toBe(true)
   })

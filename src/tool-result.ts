@@ -3,10 +3,13 @@
  *
  * A remote MCP client (e.g. OpenClaw's gateway) runs this server on a machine the caller has no
  * filesystem access to — a local file path (`vcPassImagePaths`, from subscribe_and_issue /
- * check_ai_birthcert_verification) is meaningless there. So whenever a result carries
+ * check_agent_cert_verification) is meaningless there. So whenever a result carries
  * `vcPassImagePaths`, each file is read and embedded as its own base64 `image` content block,
  * alongside the usual JSON `text` block, so the pass design actually travels with the response.
+ *
+ * The owner's personal data is taken out of the text here (see owner-data.ts), so no tool result carries it to the model.
  */
+import { withoutOwnerData } from './owner-data.js'
 
 export interface TextContentBlock {
   type: 'text'
@@ -41,7 +44,7 @@ function splitQrCode(result: unknown): { text: unknown; qrCodePngBase64?: string
 
 export async function buildToolContent(result: unknown, readFile: (path: string) => Promise<Buffer>): Promise<ToolContentBlock[]> {
   const { text, qrCodePngBase64 } = splitQrCode(result)
-  const blocks: ToolContentBlock[] = [{ type: 'text', text: JSON.stringify(text) }]
+  const blocks: ToolContentBlock[] = [{ type: 'text', text: JSON.stringify(withoutOwnerData(text)) }]
   if (qrCodePngBase64 !== undefined) blocks.push({ type: 'image', data: qrCodePngBase64, mimeType: 'image/png' })
 
   for (const path of extractVcPassImagePaths(result)) {

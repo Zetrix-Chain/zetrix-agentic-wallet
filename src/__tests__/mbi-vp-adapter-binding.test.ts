@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, type Mock } from 'vitest'
 import { MbiVpAdapter } from '../clients/mbi-vp-adapter'
+import { MbiError } from '../clients/mbi-client'
 import type { PresentedNonceStore } from '../clients/presented-nonce-store'
 
 /**
@@ -37,7 +38,7 @@ function adapter(opts: { mbi?: ReturnType<typeof makeMbi>; present?: Record<stri
   const signMessage = vi.fn().mockResolvedValue({ signBlob: 'as', publicKey: 'apk' })
   const resolveIssuerKeys = vi.fn().mockResolvedValue({ bbsPublicKey: 'bbs', ed25519PublicKey: 'ed' })
   const a = new MbiVpAdapter(mbi as never, signHexBlob, signMessage, resolveIssuerKeys, { vc: { id: 'vc-1' }, revealAttribute: ['agentName'], ...(opts.present ?? {}) }, opts.store)
-  return { a, mbi, signHexBlob }
+  return { a, mbi, signHexBlob, resolveIssuerKeys }
 }
 
 const input = (nonce: string) => ({ credentialQuery: {}, nonce, holderDid: 'did:zid:h' })
@@ -198,5 +199,110 @@ describe('a challenge is answered once', () => {
     await a.createVp(input('nonce-1'))
 
     expect(mbi.createVp).toHaveBeenCalledTimes(2)
+  })
+})
+
+/** several credentials in one VP go through MBI's `credentials[]` create form; one credential keeps today's body. */
+describe('MbiVpAdapter single credential body is unchanged', () => {
+  const VC = { id: 'vc-1', credentialSubject: { id: 'did:zid:s', a: 1, b: 2 } }
+
+  it('sends the old body with rangeProof, nonce and audience', async () => {
+    const { a, mbi } = adapter({ present: { vc: VC, revealAttribute: ['a', 'b'], rangeProof: { p: 1 }, audience: AUDIENCE } })
+    await a.createVp(input('n1'))
+    expect(mbi.createVp.mock.calls[0][0]).toEqual({ vc: VC, revealAttributes: ['a', 'b'], rangeProof: { p: 1 }, nonce: 'n1', audience: AUDIENCE })
+  })
+
+  it('sends the old body with X401_BIND_PRESENTATION=false (no nonce, no audience)', async () => {
+    const { a, mbi } = adapter({ present: { vc: VC, revealAttribute: ['a'], audience: AUDIENCE, bindSession: false } })
+    await a.createVp(input('n1'))
+    expect(mbi.createVp.mock.calls[0][0]).toEqual({ vc: VC, revealAttributes: ['a'] })
+  })
+
+  it('treats a one-entry credentials list as single', async () => {
+    const { a, mbi } = adapter({ present: { vc: VC, revealAttribute: ['a'], credentials: [{ queryId: 'q1', vc: { id: 'other' }, revealAttribute: ['x'] }] } })
+    await a.createVp(input('n1'))
+    expect(mbi.createVp.mock.calls[0][0]).toEqual({ vc: VC, revealAttributes: ['a'], nonce: 'n1' })
+  })
+})
+
+describe('MbiVpAdapter multi credential form', () => {
+  const VC1 = { id: 'vc-1', credentialSubject: { id: 's', x: 1, y: 2 } }
+  const VC2 = { id: 'vc-2', credentialSubject: { id: 's', p: 1, q: 2 } }
+  const creds = [
+    { queryId: 'q1', vc: VC1, revealAttribute: ['y', 'x'] },
+    { queryId: 'q2', vc: VC2, revealAttribute: ['q'] },
+  ]
+  const multi = (present: Record<string, unknown> = {}, store?: PresentedNonceStore) =>
+    adapter({ present: { audience: AUDIENCE, credentials: creds, ...present }, store })
+
+  it('sends credentials[] with nonce and audience, no top-level revealAttributes or rangeProof', async () => {
+    const { a, mbi, resolveIssuerKeys } = multi({ rangeProof: { p: 1 } })
+    mbi.createVp.mockResolvedValue({ blobId: 'b1', blob: 'deadbeef', credentialCount: 2 })
+    await a.createVp(input('n1'))
+    expect(resolveIssuerKeys).toHaveBeenCalledTimes(1)
+    expect(resolveIssuerKeys.mock.calls[0][0]).toBe(VC1)
+    expect(mbi.createVp.mock.calls[0][0]).toEqual({
+      credentials: [
+        { queryId: 'q1', vc: VC1, revealAttributes: ['x', 'y'] },
+        { queryId: 'q2', vc: VC2, revealAttributes: ['q'] },
+      ],
+      nonce: 'n1',
+      audience: AUDIENCE,
+    })
+  })
+
+  it.each([
+    ['bindSession false', { bindSession: false }, 'n1', /bound to the verifier's session/],
+    ['empty nonce', {}, '', /bound to the verifier's session/],
+    ['unset audience', { audience: undefined }, 'n1', /bound to the verifier's session/],
+  ])('%s throws before claiming the nonce, nothing sent', async (_n, present, nonce, msg) => {
+    const store = makeStore()
+    const { a, mbi } = multi(present, store)
+    await expect(a.createVp(input(nonce))).rejects.toThrow(msg)
+    expect(store.claimed.size).toBe(0)
+    expect(store.released).toEqual([])
+    expect(mbi.createVp).not.toHaveBeenCalled()
+  })
+
+  it('an empty reveal list on one credential throws before claiming', async () => {
+    const store = makeStore()
+    const { a, mbi } = multi({ credentials: [creds[0], { queryId: 'q2', vc: VC2, revealAttribute: [] }] }, store)
+    await expect(a.createVp(input('n1'))).rejects.toThrow(/reveal list for credential "q2" is empty/)
+    expect(store.claimed.size).toBe(0)
+    expect(mbi.createVp).not.toHaveBeenCalled()
+  })
+
+  it('a credentialCount that differs from the number sent throws, before signing', async () => {
+    const store = makeStore()
+    const { a, mbi, signHexBlob } = multi({}, store)
+    mbi.createVp.mockResolvedValue({ blobId: 'b1', blob: 'deadbeef', credentialCount: 1 })
+    await expect(a.createVp(input('n1'))).rejects.toThrow(/does not match/)
+    expect(signHexBlob).not.toHaveBeenCalled()
+    expect(store.released).toEqual(['n1'])
+  })
+
+  it('a 1002 error names each failing queryId and code', async () => {
+    const { a, mbi } = multi()
+    mbi.createVp.mockRejectedValue(
+      Object.assign(new MbiError('MBI vp/ext/create failed', 400, 1002), {
+        details: [
+          { queryId: 'q1', vcId: 'v1', code: 'VC_REVOKED', message: 'revoked' },
+          { queryId: 'q2', vcId: 'v2', code: 'VC_EXPIRED', message: 'expired' },
+        ],
+      }),
+    )
+    const err = await a.createVp(input('n1')).catch((e: Error) => e)
+    expect((err as Error).message).toContain('q1: VC_REVOKED (revoked)')
+    expect((err as Error).message).toContain('q2: VC_EXPIRED (expired)')
+  })
+
+  it('a 1002 error keeps the original error as its cause and prints no "undefined" for fields MBI left out', async () => {
+    const { a, mbi } = multi()
+    const original = Object.assign(new MbiError('MBI vp/ext/create failed', 400, 1002), { details: [{ queryId: 'q1', code: 'VC_REVOKED' }, { vcId: 'v2' }] })
+    mbi.createVp.mockRejectedValue(original)
+    const err = (await a.createVp(input('n1')).catch((e: Error) => e)) as Error
+    expect(err.cause).toBe(original)
+    expect(err.message).not.toContain('undefined')
+    expect(err.message).toContain('q1: VC_REVOKED')
   })
 })

@@ -1,20 +1,20 @@
 /**
- * SsivcClient — HTTP client for myid's SSIVC "Applications - AI Birthcert" session API.
+ * SsivcClient — HTTP client for myid's SSIVC verification session API.
  *
  * Confirmed 2026-08-17 against the live UAT OpenAPI spec: neither endpoint requires a Bearer
  * token (`security: []` on both operations) — the earlier static-bearer model is superseded, see
- * docs/verified-birthcert-vc/ADDENDUM_X402_SESSION_GATING.md. `POST /sessions` is instead gated by
+ * docs/verified-agent-cert/ADDENDUM_X402_SESSION_GATING.md. `POST /sessions` is instead gated by
  * x402: an unpaid request always gets a 402 with a raw x402 `accepts[]` envelope; paying and
  * retrying with `X-Payment` returns the session plus an `X-Payment-Response` settlement receipt.
  * That receipt can be replayed (as `X-Payment-Response`, with NO `X-Payment`) to open a fresh
  * session against the same still-unconsumed payment when a prior session went terminal without
- * minting a credential — see verify-ai-birthcert.ts for the reuse-vs-pay-fresh decision. The two
+ * minting a credential — see verify-agent-cert.ts for the reuse-vs-pay-fresh decision. The two
  * payment headers are mutually exclusive; modeling them as two distinct methods
  * (createSessionSettle / createSessionWithReceipt) makes sending both structurally impossible
  * rather than relying on the server's 400 rejection.
  *
  * Every request also carries a body-level `signedData` detached Ed25519 signature (see
- * verify-ai-birthcert.ts) — that, not any header, is what binds the session to a specific agent key.
+ * verify-agent-cert.ts) — that, not any header, is what binds the session to a specific agent key.
  */
 
 import type { PayRequirement } from './mbi-client.js'
@@ -85,7 +85,7 @@ export interface SsivcSessionRequestBody {
   agentPurpose?: string
   ownerReference?: string
   /**
-   * Set (always `true`) only when the owner agreed to replace a Verified AI Birthcert they already hold.
+   * Set (always `true`) only when the owner agreed to replace a Verified Agent Cert they already hold (PRD v1.3.2 BR-07).
    * Signed like every other field. `ownerType`, `ownerVerified` and `evidenceAssuranceLevel` are deliberately absent:
    * SSIVC sets them (`ownerType` as the issuer, the other two from the identity check), so the wallet never sends them.
    */
@@ -156,8 +156,14 @@ export interface SsivcSessionStatus {
   sessionId: string
   status: string
   expiresAt: string
-  /** Present ONLY when status is "issued" — myid never returns this for any other status. */
+  /** Present ONLY when status is "issued" — myid never returns this for any other status. The Verified Agent Cert. */
   vcId?: string
+  /**
+   * The Identity VC issued with the cert. Not sent by SSIVC yet (1.5 adds both VC ids to this answer): until it is, the
+   * wallet finds the Identity VC in the download by the `id` claim it shares with the cert. When SSIVC names it, map
+   * its field here in getSession; nothing else changes.
+   */
+  identityVcId?: string
 }
 
 interface SsivcEnvelope<T> {

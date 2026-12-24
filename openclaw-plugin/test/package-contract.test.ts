@@ -32,26 +32,32 @@ const nextStepNames = (() => {
 })()
 
 describe('the wallet tool list is readable', () => {
-  it('finds exactly the twenty-three tools', () => {
+  it('finds exactly the twenty-nine tools', () => {
     expect(walletToolNames.sort()).toEqual([
-      'check_ai_birthcert_verification',
+      'check_agent_cert_verification',
       'check_policy_decision',
       'check_policy_write',
       'clear_stuck_payment_receipt',
       'create_holder_account',
       'create_verification_qr',
       'credential_preflight',
+      'get_agent_profile',
       'get_my_policy',
       'get_policy_template_schema',
       'get_registry_entry',
+      'get_service_policy',
       'get_template_schema',
       'pay_and_fetch',
       'policy_preflight',
+      'prepare_service_call',
       'prove_identity',
       'query_contract',
       'remove_policy',
-      'request_ai_birthcert_verification',
+      'request_agent_cert_verification',
+      'revoke_credential',
       'search_registry',
+      'set_agent_profile',
+      'set_service_policy',
       'subscribe_and_issue',
       'transfer_token',
       'update_policy',
@@ -61,7 +67,7 @@ describe('the wallet tool list is readable', () => {
   })
 
   it('USER_GUIDE.md\'s "openclaw mcp probe" tool count matches the real tool count', () => {
-    // Caught drifting once already: the guide said "7 tools" from before the two AI Birthcert tools
+    // Caught drifting once already: the guide said "7 tools" from before the two Agent Cert tools
     // existed, and nothing enforced it — a subscriber following the install steps would see 9 and
     // wonder if something was wrong. The count itself is intentionally hardcoded in the guide (it's
     // prose a human reads, not a template), so this test is what keeps it honest.
@@ -301,13 +307,13 @@ describe('SKILL.md', () => {
       (n) =>
         !walletToolNames.includes(n) &&
         !nextStepNames.includes(n) &&
-        !['not_activated', 'resource_payment', 'export_credentials', 'query_failed', 'unknown_token', 'needs_choice', 'write_failed', 'verified_ai_birthcert'].includes(n),
+        !['not_activated', 'resource_payment', 'export_credentials', 'query_failed', 'unknown_token', 'needs_choice', 'write_failed', 'verified_agent_cert'].includes(n),
     )
     expect(unknown).toEqual([])
   })
 
   it('mentions every paid tool, so none can be used without the spend rules', () => {
-    for (const t of ['pay_and_fetch', 'subscribe_and_issue', 'request_ai_birthcert_verification']) expect(skill).toContain(t)
+    for (const t of ['pay_and_fetch', 'subscribe_and_issue', 'request_agent_cert_verification']) expect(skill).toContain(t)
   })
 
   // R2-L11: the assertion above only catches a skill naming a tool that does NOT exist. The drift
@@ -424,7 +430,8 @@ describe('what the ClawHub scan objected to stays fixed', () => {
 
   it('the skill states the default limit, that it covers pay_and_fetch, and that a bare {"*":"0"} is ignored', () => {
     expect(skill).toMatch(/## The spending limit/)
-    expect(skill).toMatch(/1 JMYR per payment/)
+    expect(skill).toMatch(/default limit is \*\*nothing above 0, in any token\*\*/)
+    expect(skill).not.toMatch(/default limit is \*\*1 JMYR/)
     expect(skill).toMatch(/pay_and_fetch/)
     expect(skill).toMatch(/bare `\{"\*":"0"\}` is treated as a leftover/)
   })
@@ -434,7 +441,7 @@ describe('what the ClawHub scan objected to stays fixed', () => {
     expect(skill).toMatch(/call `create_verification_qr` straight away/)
     expect(skill).toMatch(/the QR code as its own picture/)
     expect(skill).toMatch(/credential: "basic"/)
-    expect(skill).toMatch(/only a Basic AI Birthcert[\s\S]*does not prove the owner was verified/)
+    expect(skill).toMatch(/only a Basic Agent Cert[\s\S]*does not prove the owner was verified/)
   })
 
   it('the manifest and the package declare token transfers and spending-policy changes', () => {

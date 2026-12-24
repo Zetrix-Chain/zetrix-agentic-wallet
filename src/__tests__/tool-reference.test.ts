@@ -4,7 +4,7 @@
  * When this fails because a tool or a description changed, run `npm run docs:tools` and commit docs/TOOLS.md.
  */
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { buildToolList } from '../index'
 import { escapeMarkup, readmeToolNames, renderToolReference, summarise } from '../tool-reference'
@@ -109,7 +109,8 @@ describe('docs/TOOLS.md', () => {
 })
 
 describe('the other public docs', () => {
-  // These files are published, and are clean today: they must stay so. Not listed, on purpose: CHANGELOG.md (ships on npm).
+  // These files are published, and are clean today: they must stay so. Not listed, on purpose: CHANGELOG.md (ships on npm) and
+  // docs/verified-agent-cert/SPEC.md still carry ticket ids from before this check, so the pre-sync grep still has to run for them.
   it.each([
     'README.md',
     'docs/USAGE_FLOW.md',
@@ -119,6 +120,16 @@ describe('the other public docs', () => {
     'openclaw-plugin/skills/zetrix-agentic-wallet/SKILL.md',
     'openclaw-plugin/package.json',
     'mcp.json',
+    // Kept clean in the source repo, but not part of the published tree (internal wrappers around drafts for
+    // docs.zetrix.com), so they are checked only where they exist.
+    ...[
+      'docs/verified-agent-cert/README.md',
+      'docs/verified-agent-cert/PUBLIC_DOCS_ENTRY.md',
+      'docs/verified-agent-cert/PUBLIC_DOCS_ISSUE_API.md',
+      'docs/verified-agent-cert/TEMPLATE_ONCHAIN_REFERENCE.md',
+      'docs/usability-improvement/PUBLIC_DOCS_UNIQUENESS_API.md',
+      'docs/usability-improvement/PUBLIC_DOCS_UNIQUENESS_ENTRY.md',
+    ].filter((file) => existsSync(join(root, file))),
   ])('%s carries nothing internal', (file) => {
     expect(leaksIn(readFileSync(join(root, file), 'utf8'))).toEqual([])
   })

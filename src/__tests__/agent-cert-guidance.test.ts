@@ -2,9 +2,9 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { buildToolList } from '../index'
-import { aiBirthcertChoice } from '../orchestrator/birthcert-choice'
+import { agentCertChoice } from '../orchestrator/agent-cert-choice'
 
-// an earlier change. The reviewed snapshot pins the exact words of every tool text; these pin what the words MEAN, so a
+// The reviewed snapshot pins the exact words of every tool text; these pin what the words MEAN, so a
 // regenerated snapshot cannot quietly drop a rule.
 
 function tool(name: string) {
@@ -20,17 +20,17 @@ const SKILL = readDoc('openclaw-plugin', 'skills', 'zetrix-agentic-wallet', 'SKI
 const GUIDE = readDoc('openclaw-plugin', 'USER_GUIDE.md')
 const README = readDoc('README.md')
 
-/** SKILL.md's "Before spending" step 5: the one about request_ai_birthcert_verification and the agent name. */
+/** SKILL.md's "Before spending" step 5: the one about request_agent_cert_verification and the agent name. */
 const STEP5 = (() => {
-  const start = SKILL.indexOf('5. For `request_ai_birthcert_verification`')
+  const start = SKILL.indexOf('5. For `request_agent_cert_verification`')
   if (start < 0) return ''
   const next = SKILL.indexOf('\n6. ', start)
   return SKILL.slice(start, next < 0 ? undefined : next)
 })()
 
-/** The "Which AI Birthcert" section ONLY: up to the next section heading, not to the end of the file. */
+/** The "Which Agent Cert" section ONLY: up to the next section heading, not to the end of the file. */
 const SECTION = (() => {
-  const start = SKILL.indexOf('## Which AI Birthcert')
+  const start = SKILL.indexOf('## Which Agent Cert')
   if (start < 0) return ''
   const next = SKILL.indexOf('\n## ', start + 5)
   return SKILL.slice(start, next < 0 ? undefined : next)
@@ -38,7 +38,7 @@ const SECTION = (() => {
 
 const allToolText = () => buildToolList().map((t) => JSON.stringify(t)).join('\n')
 
-describe('an AI Birthcert request that does not say Basic or Verified', () => {
+describe('an Agent Cert request that does not say Basic or Verified', () => {
   it('credential_preflight tells the agent not to pick, to check both kinds, to explain and to ask', () => {
     const d = tool('credential_preflight').description
     expect(d).toMatch(/does not say which kind/i)
@@ -53,19 +53,19 @@ describe('an AI Birthcert request that does not say Basic or Verified', () => {
     expect(d).toMatch(/stop on that credential only|stop applies to that credential only/i)
   })
 
-  it('the credential parameter says "AI Birthcert" is the Basic one and verified_ai_birthcert the Verified one', () => {
+  it('the credential parameter says "Agent Cert" is the Basic one and verified_agent_cert the Verified one', () => {
     const p = tool('credential_preflight').inputSchema.properties.credential.description as string
     expect(p).toMatch(/BASIC/)
-    expect(p).toMatch(/verified_ai_birthcert/)
+    expect(p).toMatch(/verified_agent_cert/)
   })
 
   // Review R1-L8: any name containing "birthcert" is priced as the Basic template.
-  it('the credential parameter says to use exactly verified_ai_birthcert for the Verified one', () => {
+  it('the credential parameter says to use exactly verified_agent_cert for the Verified one', () => {
     const p = tool('credential_preflight').inputSchema.properties.credential.description as string
-    expect(p).toMatch(/exactly .?verified_ai_birthcert/i)
+    expect(p).toMatch(/exactly .?verified_agent_cert/i)
   })
 
-  it('the plugin skill has a section on which AI Birthcert, with the options, the held check and the order', () => {
+  it('the plugin skill has a section on which Agent Cert, with the options, the held check and the order', () => {
     expect(SECTION).not.toBe('')
     expect(SECTION).toMatch(/does not say which kind/i)
     expect(SECTION).toMatch(/already holds/i)
@@ -76,7 +76,7 @@ describe('an AI Birthcert request that does not say Basic or Verified', () => {
 
   // Review R1-M3: one rule about what to offer, the same in every text.
   it('offers the kind the user does NOT hold, in the note, the skill and the user guide', () => {
-    expect(aiBirthcertChoice('verified')).toMatch(/offer only the kind or kinds they do not already hold/i)
+    expect(agentCertChoice('verified')).toMatch(/offer only the kind or kinds they do not already hold/i)
     expect(SECTION).toMatch(/If they hold Verified, offer Basic as an extra/i)
     expect(SECTION).not.toMatch(/offer Basic only if they ask/i)
     expect(GUIDE).toMatch(/offers only the kind you do not already have/i)
@@ -93,15 +93,15 @@ describe('an AI Birthcert request that does not say Basic or Verified', () => {
   })
 
   // Review R2-M1: an older sentence told the agent the user "most likely wants" Basic and to use subscribe_and_issue, which
-  // is the an earlier change defect itself (and can charge the Basic fee without ever offering Verified).
+  // is the defect itself (and can charge the Basic fee without ever offering Verified).
   it('no tool text says the user most likely wants the Basic one, or tells the agent to go straight to subscribe_and_issue for it', () => {
     expect(allToolText()).not.toMatch(/most likely want/i)
     // Pointing the agent at subscribe_and_issue is fine once the user has said Basic; the old wording made it the default.
     expect(allToolText()).not.toMatch(/did NOT ask for a .{0,3}verified.{0,3} credential specifically/i)
   })
 
-  it('request_ai_birthcert_verification says: if the request does not say which kind, do not start it; check both and ask', () => {
-    const d = tool('request_ai_birthcert_verification').description
+  it('request_agent_cert_verification says: if the request does not say which kind, do not start it; check both and ask', () => {
+    const d = tool('request_agent_cert_verification').description
     expect(d).toMatch(/does not say which kind/i)
     expect(d).toMatch(/do not start this/i)
     expect(d).toMatch(/both kinds/i)
@@ -113,11 +113,11 @@ describe('an AI Birthcert request that does not say Basic or Verified', () => {
     expect(d).toMatch(/did not say which kind, ask first/i)
   })
 
-  it('prove_identity says it presents the Verified AI Birthcert by itself, so the agent need not choose', () => {
+  it('prove_identity says it presents the Verified Agent Cert by itself, so the agent need not choose', () => {
     // Several credentials held used to need the agent to pick; the wallet now presents only the Verified one.
     const t = tool('prove_identity')
     const text = t.description + ' ' + (t.inputSchema.properties.vc.description ?? '')
-    expect(text).toMatch(/only its Verified AI Birthcert/)
+    expect(text).toMatch(/only its Verified Agent Cert/)
     expect(text).toMatch(/no credential to pick/i)
     expect(text).toMatch(/CREDENTIAL_NOT_HELD.*subscribe_and_issue/)
   })
@@ -129,7 +129,7 @@ describe('an AI Birthcert request that does not say Basic or Verified', () => {
 
   // Review R2-L5
   it('the README sentence about the choice note starts a new sentence', () => {
-    expect(README).toMatch(/nothing is held"\. When a user asks for an AI Birthcert/)
+    expect(README).toMatch(/nothing is held"\. When a user asks for an Agent Cert/)
   })
 
   // The README names both defaults, so an operator knows which host each network uses.
@@ -171,8 +171,8 @@ describe('what the texts say about the fee when a name is taken', () => {
   })
 
   it('the choice note does not', () => {
-    expect(aiBirthcertChoice('verified')).not.toMatch(CLAIM)
-    expect(aiBirthcertChoice('basic')).not.toMatch(CLAIM)
+    expect(agentCertChoice('verified')).not.toMatch(CLAIM)
+    expect(agentCertChoice('basic')).not.toMatch(CLAIM)
   })
 })
 
@@ -193,13 +193,13 @@ describe('the user answers with a short phrase when asked for a name', () => {
     rules(tool('subscribe_and_issue').inputSchema.properties.attributes.description as string)
   })
 
-  it('request_ai_birthcert_verification: the agentName text', () => {
-    rules(tool('request_ai_birthcert_verification').inputSchema.properties.agentName.description as string)
+  it('request_agent_cert_verification: the agentName text', () => {
+    rules(tool('request_agent_cert_verification').inputSchema.properties.agentName.description as string)
   })
 
   it('still never invents a name', () => {
     expect(tool('subscribe_and_issue').inputSchema.properties.attributes.description).toMatch(/NEVER invent/)
-    expect(tool('request_ai_birthcert_verification').inputSchema.properties.agentName.description).toMatch(/NEVER invent/)
+    expect(tool('request_agent_cert_verification').inputSchema.properties.agentName.description).toMatch(/NEVER invent/)
   })
 
   it('the plugin skill carries the same rule', () => {
@@ -225,29 +225,29 @@ describe('the user answers with a short phrase when asked for a name', () => {
 
   // Review R1-L3: the name-in-use refusal legitimately asks for a different name.
   it('the "do not ask again" rule has the refused-name exception, so it does not forbid the retry the error asks for', () => {
-    const text = tool('request_ai_birthcert_verification').inputSchema.properties.agentName.description as string
+    const text = tool('request_agent_cert_verification').inputSchema.properties.agentName.description as string
     expect(text).toMatch(/unless it was refused/i)
   })
 })
 
-// A QA finding: links 2 and 3 replayed the first payment, but the agent told the user it had paid three times:
+// Found in QA: links 2 and 3 replayed the first payment, but the agent told the user it had paid three times:
 // the description said the tool spends "per call" and nothing said a new link after an expired one is free.
 describe('a new link after an expired one is not another fee', () => {
-  it('request_ai_birthcert_verification says a new link after an expired one reuses the earlier payment', () => {
-    const d = tool('request_ai_birthcert_verification').description
+  it('request_agent_cert_verification says a new link after an expired one reuses the earlier payment', () => {
+    const d = tool('request_agent_cert_verification').description
     expect(d).toMatch(/new link after an expired one/i)
     expect(d).toMatch(/reuses the payment already made/i)
     expect(d).toMatch(/only used up once the credential is issued/i)
   })
 
-  it('request_ai_birthcert_verification tells the agent to count a fee only when paidThisCall is true', () => {
-    const d = tool('request_ai_birthcert_verification').description
+  it('request_agent_cert_verification tells the agent to count a fee only when paidThisCall is true', () => {
+    const d = tool('request_agent_cert_verification').description
     expect(d).toMatch(/paidThisCall/)
     expect(d).toMatch(/count a fee only when paidThisCall is true/i)
   })
 
-  it('no request_ai_birthcert_verification text says every call pays', () => {
-    expect(tool('request_ai_birthcert_verification').description).not.toMatch(/per call/i)
+  it('no request_agent_cert_verification text says every call pays', () => {
+    expect(tool('request_agent_cert_verification').description).not.toMatch(/per call/i)
   })
 
   it('the skill and the README say the same', () => {
@@ -276,25 +276,25 @@ describe('subscribe_and_issue on a credential already held', () => {
 
 // the paid issuance tools ask before they pay, and say what to do next as a field.
 describe('confirm before paying, and nextStep', () => {
-  it.each(['request_ai_birthcert_verification', 'subscribe_and_issue'])('%s has a confirm input that is the user\'s explicit yes', (name) => {
+  it.each(['request_agent_cert_verification', 'subscribe_and_issue'])('%s has a confirm input that is the user\'s explicit yes', (name) => {
     const confirm = tool(name).inputSchema.properties.confirm
     expect(confirm, 'confirm input').toBeDefined()
     expect(confirm.description).toMatch(/explicit yes/i)
     expect(confirm.description).toMatch(/never on your own judgement/i)
   })
 
-  it.each(['request_ai_birthcert_verification', 'subscribe_and_issue'])('%s says an unconfirmed paid call stops at the price and pays nothing', (name) => {
+  it.each(['request_agent_cert_verification', 'subscribe_and_issue'])('%s says an unconfirmed paid call stops at the price and pays nothing', (name) => {
     const d = tool(name).description
     expect(d).toMatch(/needsConfirmation/)
     expect(d).toMatch(/without a confirmed price/i)
     expect(d).toMatch(/askUser/)
   })
 
-  it('request_ai_birthcert_verification says a call that pays nothing needs no confirm', () => {
-    expect(tool('request_ai_birthcert_verification').description).toMatch(/needs no confirm/i)
+  it('request_agent_cert_verification says a call that pays nothing needs no confirm', () => {
+    expect(tool('request_agent_cert_verification').description).toMatch(/needs no confirm/i)
   })
 
-  it.each(['request_ai_birthcert_verification', 'subscribe_and_issue', 'credential_preflight'])('%s names nextStep', (name) => {
+  it.each(['request_agent_cert_verification', 'subscribe_and_issue', 'credential_preflight'])('%s names nextStep', (name) => {
     expect(tool(name).description).toMatch(/nextStep/)
   })
 
@@ -305,7 +305,7 @@ describe('confirm before paying, and nextStep', () => {
   })
 })
 
-// an earlier change review R1.
+// Review R1.
 describe('no text contradicts the new contracts', () => {
   // M1: a plain cache hit is issued: false, alreadyHeld: true now.
   it('no subscribe_and_issue text says a cache hit is issued: true', () => {
@@ -349,9 +349,9 @@ describe('balances are quoted as display, with the null-decimals exception', () 
   })
 })
 
-// an earlier change review R1 (option A, M1).
+// Review R1 (option A, M1).
 describe('confirm is the quote echoed back, and an expired credential still stops at the price', () => {
-  it.each(['request_ai_birthcert_verification', 'subscribe_and_issue'])('%s: confirm is the quote object, unchanged, and true is not accepted', (name) => {
+  it.each(['request_agent_cert_verification', 'subscribe_and_issue'])('%s: confirm is the quote object, unchanged, and true is not accepted', (name) => {
     const t = tool(name)
     const all = [t.description, t.inputSchema.properties.confirm.description ?? ''].join(' ')
     expect(all).toMatch(/quote object/i)
@@ -361,15 +361,15 @@ describe('confirm is the quote echoed back, and an expired credential still stop
     expect(t.description).not.toMatch(/call again with confirm: true/i)
   })
 
-  it('request_ai_birthcert_verification says a refused sponsored option is offered as a new price, never switched silently', () => {
-    expect(tool('request_ai_birthcert_verification').description).toMatch(/self-pay price/i)
+  it('request_agent_cert_verification says a refused sponsored option is offered as a new price, never switched silently', () => {
+    expect(tool('request_agent_cert_verification').description).toMatch(/self-pay price/i)
   })
 
   it('no text says replacing an expired Verified credential needs no confirmation at all', () => {
-    expect(tool('request_ai_birthcert_verification').description).not.toMatch(/proceeds automatically/i)
+    expect(tool('request_agent_cert_verification').description).not.toMatch(/proceeds automatically/i)
     expect(SKILL).not.toMatch(/replaced automatically, no confirmation needed/i)
     expect(README).not.toMatch(/replaced automatically, no confirmation needed/i)
-    expect(tool('request_ai_birthcert_verification').description).toMatch(/still stops at the price/i)
+    expect(tool('request_agent_cert_verification').description).toMatch(/still stops at the price/i)
   })
 
   it('credential_preflight lists confirm_kind_then_collect_details', () => {
@@ -381,10 +381,10 @@ describe('confirm is the quote echoed back, and an expired credential still stop
   })
 })
 
-// the published schema is the only type contract the host and model see. Declared boolean,
+// Review R2 (MEDIUM): the published schema is the only type contract the host and model see. Declared boolean,
 // a model following it could only send true, which is refused, so paid issuance could never complete.
 describe('confirm is declared as the quote object in the schema', () => {
-  it.each(['request_ai_birthcert_verification', 'subscribe_and_issue'])('%s declares confirm as an object with the quote fields', (name) => {
+  it.each(['request_agent_cert_verification', 'subscribe_and_issue'])('%s declares confirm as an object with the quote fields', (name) => {
     const confirm = tool(name).inputSchema.properties.confirm as unknown as {
       type: string
       properties: Record<string, { type: string; enum?: string[] }>
@@ -404,7 +404,7 @@ describe('confirm is declared as the quote object in the schema', () => {
   })
 })
 
-// an earlier change review R3.
+// Review R3.
 describe('docs match the behaviour', () => {
   it('the README does not say a refused sponsored option falls back to self-pay on its own', () => {
     expect(README).not.toMatch(/automatically falls back to paying gas itself/i)
@@ -414,7 +414,7 @@ describe('docs match the behaviour', () => {
 
 // a confirmation is the quote the wallet gave, for this request, within 10 minutes, once.
 describe('the quote id rule is stated wherever confirm is', () => {
-  it.each(['request_ai_birthcert_verification', 'subscribe_and_issue'])('%s says the quote has a quoteId, is good for 10 minutes, for this request, once', (name) => {
+  it.each(['request_agent_cert_verification', 'subscribe_and_issue'])('%s says the quote has a quoteId, is good for 10 minutes, for this request, once', (name) => {
     const t = tool(name)
     const all = [t.description, t.inputSchema.properties.confirm.description ?? ''].join(' ')
     expect(all).toMatch(/quoteId/)
@@ -430,17 +430,17 @@ describe('the quote id rule is stated wherever confirm is', () => {
   })
 })
 
-// Two different apps: the Verified AI Birthcert OWNER check is done in the MyDigital ID app; the link and QR
+// Two different things: the Verified Agent Cert OWNER check is done with MyDigital ID or Onfido; the link and QR
 // from create_verification_qr open in the MyID wallet. The wallet's own text used to say the owner check happens
 // in "the MyID app", and the agent repeated it to the user.
-describe('the MyDigital ID app (owner check) and the MyID wallet (QR) are never swapped', () => {
+describe('the owner check and the MyID wallet (QR) are never swapped', () => {
   const USER_GUIDE = readDoc('openclaw-plugin', 'USER_GUIDE.md')
-  const CHOICE = readDoc('src', 'orchestrator', 'birthcert-choice.ts')
+  const CHOICE = readDoc('src', 'orchestrator', 'agent-cert-choice.ts')
   const QR = readDoc('src', 'orchestrator', 'verification-qr.ts')
 
-  it('every place that describes the Verified owner check says the MyDigital ID app, never the MyID app', () => {
-    for (const [name, text] of [['SKILL.md', SKILL], ['USER_GUIDE.md', USER_GUIDE], ['birthcert-choice.ts', CHOICE]] as const) {
-      expect(text, name).toMatch(/owner completes a check in the MyDigital ID app/)
+  it('every place that describes the Verified owner check says the owner picks the method, never the MyID app', () => {
+    for (const [name, text] of [['SKILL.md', SKILL], ['USER_GUIDE.md', USER_GUIDE], ['agent-cert-choice.ts', CHOICE]] as const) {
+      expect(text, name).toMatch(/owner opens a link and picks there how to be checked, with MyDigital ID or Onfido/)
       expect(text, name).not.toMatch(/MyID app/)
     }
   })
@@ -453,14 +453,14 @@ describe('the MyDigital ID app (owner check) and the MyID wallet (QR) are never 
   })
 })
 
-// QA saw the agent tell a user "you'd pay the fee up front" for a Verified AI Birthcert while the issuing service was
+// QA saw the agent tell a user "you'd pay the fee up front" for a Verified Agent Cert while the issuing service was
 // running without payment. The wallet's own text stated the fee as fact; whether one applies comes from the readiness check.
 describe('the Verified fee is never stated as fact', () => {
   const GUIDE = readDoc('openclaw-plugin', 'USER_GUIDE.md')
-  const CHOICE_SRC = readDoc('src', 'orchestrator', 'birthcert-choice.ts')
+  const CHOICE_SRC = readDoc('src', 'orchestrator', 'agent-cert-choice.ts')
 
   it('SKILL.md, USER_GUIDE.md and the kind-choice note say a fee applies only when the check says so', () => {
-    for (const [name, text] of [['SKILL.md', SKILL], ['USER_GUIDE.md', GUIDE], ['birthcert-choice.ts', CHOICE_SRC]] as const) {
+    for (const [name, text] of [['SKILL.md', SKILL], ['USER_GUIDE.md', GUIDE], ['agent-cert-choice.ts', CHOICE_SRC]] as const) {
       expect(text, name).toMatch(/nothing is paid/)
       expect(text, name).not.toMatch(/the fee is paid up front, the owner completes/i)
     }

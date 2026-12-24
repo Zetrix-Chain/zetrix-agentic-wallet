@@ -1,8 +1,8 @@
 /**
- * SsivcSessionStore — persists the most recently requested AI Birthcert session, so
- * check_ai_birthcert_verification survives an MCP restart, and so request_ai_birthcert_verification
+ * SsivcSessionStore — persists the most recently requested Agent Cert session, so
+ * check_agent_cert_verification survives an MCP restart, and so request_agent_cert_verification
  * can decide whether to replay a still-settled-but-unconsumed payment receipt instead of paying
- * again (see verify-ai-birthcert.ts and docs/verified-birthcert-vc/ADDENDUM_X402_SESSION_GATING.md
+ * again (see verify-agent-cert.ts and docs/verified-agent-cert/ADDENDUM_X402_SESSION_GATING.md
  * §4). Same shape and owner-only permissions as account-store.ts.
  */
 
@@ -20,10 +20,10 @@ export interface StoredSsivcSession {
   /**
    * The optional request fields this session was PAID for.
    *
-   * `check_ai_birthcert_verification` can now replay a stuck receipt, and it has no user input to
+   * `check_agent_cert_verification` can now replay a stuck receipt, and it has no user input to
    * rebuild the request body from — only this record. Without these, a replay would resend a body
    * missing whatever the user originally supplied, and the credential would be issued without it:
-   * silent data loss, visible only once they read their birthcert. Absent on older records,
+   * silent data loss, visible only once they read their Agent Cert. Absent on older records,
    * and absent whenever the caller simply did not supply them — both are indistinguishable
    * here and both are correct.
    */

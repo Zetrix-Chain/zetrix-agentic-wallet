@@ -1,5 +1,5 @@
 /**
- * How long a Verified AI Birthcert verification session has left, computed by the WALLET.
+ * How long a Verified Agent Cert verification session has left, computed by the WALLET.
  *
  * Why this exists: the wallet used to return SSIVC's `expiresAt` untouched and leave the
  * arithmetic to the host agent. In a live run the agent converted the expiry to +08:00 (16:11) but

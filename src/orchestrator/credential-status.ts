@@ -13,7 +13,8 @@
 export type CredentialStatus =
   | { state: 'active' }
   | { state: 'revoked'; revokedAt?: string }
-  | { state: 'unknown'; reason: string }
+  /** `unreachable`: MBI gave no answer at all (timed out or no HTTP response), as opposed to answering with an error. */
+  | { state: 'unknown'; reason: string; unreachable?: true }
 
 /** Never rejects. */
 export type CredentialStatusChecker = (vc: unknown) => Promise<CredentialStatus>
@@ -65,13 +66,14 @@ export function createCredentialStatusChecker(options: CredentialStatusOptions):
         timer = setTimeout(() => resolve(TIMED_OUT), timeoutMs)
       })
       const result = await Promise.race([pending, timedOut])
-      if (result === TIMED_OUT) return { state: 'unknown', reason: `MBI did not answer within ${Math.round(timeoutMs / 1000)} seconds` }
+      if (result === TIMED_OUT) return { state: 'unknown', reason: `MBI did not answer within ${Math.round(timeoutMs / 1000)} seconds`, unreachable: true }
       if (result.revoked) {
         return { state: 'revoked', ...(result.revokedAt !== undefined ? { revokedAt: result.revokedAt } : {}) }
       }
       return { state: 'active' }
     } catch (e) {
-      return { state: 'unknown', reason: reasonOf(e) }
+      const unreachable = (e as { unreachable?: unknown } | null)?.unreachable === true
+      return { state: 'unknown', reason: reasonOf(e), ...(unreachable ? { unreachable: true as const } : {}) }
     } finally {
       if (timer) clearTimeout(timer)
     }

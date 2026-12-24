@@ -1,0 +1,4 @@
+# Plain .mjs files reach Vite's SSR transform untranspiled, and it finds a shebang with /^#!.*\n/, which a CRLF
+# line does not match: the imports are hoisted above the shebang and the module fails to parse (dummy-avg.test.ts).
+# Keep them LF on every checkout, including Windows with core.autocrlf=true.
+*.mjs text eol=lf

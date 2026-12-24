@@ -26,7 +26,6 @@ import { ZidResolverClient } from '../clients/zid-resolver-client'
 import { resolveIssuerProofKeys } from '../clients/resolve-issuer-proof-keys'
 import { createTools, type ToolDeps } from '../mcp-tools'
 import { createAvgPresentationClient } from '../clients/avg-presentation-client'
-import { fakeRegistry } from './helpers/fake-registry'
 import { createVerificationLink, type VerificationLinkInput } from '../orchestrator/verification-qr'
 import { renderQrPng } from '../qr-png'
 import { buildToolContent } from '../tool-result'
@@ -76,7 +75,7 @@ describe('agentic-wallet-mcp prove_identity — end to end', () => {
     const heldVc = {
       id: 'did:zid:vc-1',
       issuer: ISSUER_DID,
-      credentialSubject: { id: 'did:zid:h', verifiedAiBirthcert: { agentName: 'agent-007', ownerVerified: 'true' } },
+      credentialSubject: { id: 'did:zid:h', '(azw)VerifiedAgentCert': { agentName: 'agent-007', ownerVerified: 'true' } },
       proof: [
         { type: 'BbsBlsSignature2020', verificationMethod: `${ISSUER_DID}#delegateKey-6` },
         { type: 'Ed25519Signature2020', verificationMethod: `${ISSUER_DID}#controllerKey` },
@@ -144,11 +143,9 @@ describe('agentic-wallet-mcp prove_identity — end to end', () => {
     })
 
     const tools = createTools({
-      config: { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:testnet', verifierPin: OID4VP },
+      config: { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:testnet', oid4vpBaseUrl: OID4VP },
       makeWallet,
-      avgPresentationFor: (base) => createAvgPresentationClient({ baseUrl: base, fetchImpl: fetchMock as unknown as typeof fetch }),
-      // The service's registry card names this verifier, so the proof request naming it is trusted.
-      registry: fakeRegistry({ 'did:zid:e2e-service': { name: 'E2E service', avgUrl: OID4VP } }).dep(),
+      avgPresentation: createAvgPresentationClient({ baseUrl: OID4VP, fetchImpl: fetchMock as unknown as typeof fetch }),
       payer: vi.fn() as never,
       subscribeDeps: { mbi: {} as never, sign: vi.fn(), pay: vi.fn(), holderDid: 'did:zid:h' },
       // The RAW contract seam the policy tools use; unused by this flow but required by ToolDeps.
@@ -178,7 +175,7 @@ describe('agentic-wallet-mcp prove_identity — end to end', () => {
     const createCall = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/v1/vp/ext/create'))
     expect(JSON.parse((createCall![1] as RequestInit).body as string)).toEqual({
       vc: heldVc,
-      revealAttributes: ['verifiedAiBirthcert.agentName', 'verifiedAiBirthcert.ownerVerified'],
+      revealAttributes: ['(azw)VerifiedAgentCert.agentName', '(azw)VerifiedAgentCert.ownerVerified'],
       nonce: 'nonce-1',
       audience: 'https://verifier.test',
     })

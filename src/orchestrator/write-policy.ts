@@ -1,8 +1,8 @@
 /**
  * write_policy / check_policy_write — put a spending policy on chain, paying for it with x402.
  *
- * Two tools rather than one, following the shape `request_ai_birthcert_verification` /
- * `check_ai_birthcert_verification` already uses: the settle queue can outlast a single MCP call,
+ * Two tools rather than one, following the shape `request_agent_cert_verification` /
+ * `check_agent_cert_verification` already uses: the settle queue can outlast a single MCP call,
  * so `write_policy` runs the three phases with a BOUNDED polling budget and, if settlement has not
  * confirmed by then, hands back the receipt and says so. `check_policy_write` resumes phase 3 from
  * that receipt.

@@ -58,7 +58,7 @@ describe('dummy gateway', () => {
       nonce: req.nonce,
       response_uri: `${avg.url}/v1/presentation/submit`,
       response_mode: 'direct_post',
-      credential_query: { credentials: [{ format: 'ldp_vc', claims: [{ path: ['verifiedAgentCert', 'agentName'] }, { path: ['verifiedAgentCert', 'ownerVerified'] }] }] },
+      credential_query: { credentials: [{ format: 'ldp_vc', claims: [{ path: ['(azw)VerifiedAgentCert', 'agentName'] }, { path: ['(azw)VerifiedAgentCert', 'ownerVerified'] }] }] },
     })
 
     const sub = await call(`${avg.url}/v1/presentation/submit`, { method: 'POST', body: submitBody(req.presentationId, req.nonce) })
