@@ -7,7 +7,7 @@ import { describe, it, expect } from 'vitest'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { buildToolList } from '../index'
-import { escapeMarkup, readmeToolNames, renderToolReference, summarise } from '../tool-reference'
+import { escapeMarkup, inputCellFields, inputCellKeys, readmeToolNames, readmeToolRows, renderToolReference, summarise, tableCells } from '../tool-reference'
 
 const root = join(__dirname, '..', '..')
 const lf = (s: string) => s.replace(/\r\n/g, '\n')
@@ -141,6 +141,58 @@ describe("README's tool table", () => {
     const listed = readmeToolNames(readFileSync(join(root, 'README.md'), 'utf8'))
     expect(new Set(listed).size).toBe(listed.length)
     expect([...listed].sort()).toEqual(registered)
+  })
+
+  const rows = readmeToolRows(readFileSync(join(root, 'README.md'), 'utf8'))
+
+  it.each(rows.map((r) => [r.name, r.cells.length]))('%s has the four columns of the header (no bare | outside a code span)', (_name, n) => {
+    expect(n).toBe(4)
+  })
+
+  it.each(rows.map((r) => [r.name, r.cells[2] ?? '']))("%s lists the tool's inputs, no more and no fewer", (name, cell) => {
+    const tool = buildToolList().find((t) => t.name === name)!
+    const declared = Object.keys((tool.inputSchema as { properties?: object }).properties ?? {}).sort()
+    expect(inputCellKeys(cell).sort()).toEqual(declared)
+  })
+
+  /**
+   * Inputs the README writes without `?` although the schema leaves them optional, because one of the row's shapes needs them:
+   * prove_identity's version 2 shape needs `service` and `tool`, which version 1 does not take.
+   */
+  const requiredByAShapeOnly: Record<string, string[]> = { prove_identity: ['service', 'tool'] }
+
+  it.each(rows.map((r) => [r.name, r.cells[2] ?? '']))('%s marks an input optional (`?`) exactly when its schema does not require it', (name, cell) => {
+    const tool = buildToolList().find((t) => t.name === name)!
+    const required = new Set((tool.inputSchema as { required?: string[] }).required ?? [])
+    const exempt = new Set(requiredByAShapeOnly[name] ?? [])
+    const wrong = inputCellFields(cell)
+      .filter((f) => f.optional === required.has(f.name) && !(exempt.has(f.name) && !f.optional))
+      .map((f) => `${f.name}${f.optional ? '?' : ''} (schema: ${required.has(f.name) ? 'required' : 'optional'})`)
+    expect(wrong).toEqual([])
+  })
+})
+
+describe('tableCells and inputCellKeys', () => {
+  it('keeps a | inside a code span or escaped in its cell, and splits on a bare one', () => {
+    expect(tableCells('| `a` | x `b | c` y | d \\| e |')).toEqual(['`a`', 'x `b | c` y', 'd \\| e'])
+    expect(tableCells('| `a` | (`"x"` | `"y"`) | z |')).toHaveLength(4)
+  })
+
+  it('reads only the top-level field names of each { } shape', () => {
+    expect(inputCellKeys('`{ id, tools: [{ tool, enable, settings }], confirmId? }`')).toEqual(['id', 'tools', 'confirmId'])
+    expect(inputCellKeys('v1 `{ a, b? }`; v2: `{ a, c }` (`confirm` is the quote)')).toEqual(['a', 'b', 'c'])
+    expect(inputCellKeys('`{ a }` (`confirm` from a result; anything else returns `{ needsConfirmation, quote }`)')).toEqual(['a'])
+    expect(inputCellKeys('`{}`')).toEqual([])
+    expect(inputCellKeys('(none)')).toEqual([])
+  })
+
+  it('says which fields a shape marks optional, once for each shape', () => {
+    expect(inputCellFields('`{ a, b?, c: [{ d? }] }`; v2: `{ a? }`')).toEqual([
+      { name: 'a', optional: false },
+      { name: 'b', optional: true },
+      { name: 'c', optional: false },
+      { name: 'a', optional: true },
+    ])
   })
 })
 

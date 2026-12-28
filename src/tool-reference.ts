@@ -130,3 +130,101 @@ export function readmeToolNames(readme: string): string[] {
   }
   return names
 }
+
+/**
+ * Splits one markdown table row into its cells. A `|` inside a code span, or escaped as `\|`, stays in its cell, as GitHub
+ * renders it; a bare `|` outside a code span starts a new cell, so a row with one has more cells than the header.
+ */
+export function tableCells(line: string): string[] {
+  const out: string[] = []
+  let cur = ''
+  let code = false
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]
+    if (c === '\\' && line[i + 1] === '|') {
+      cur += '\\|'
+      i++
+      continue
+    }
+    if (c === '`') code = !code
+    if (c === '|' && !code) {
+      out.push(cur.trim())
+      cur = ''
+      continue
+    }
+    cur += c
+  }
+  out.push(cur.trim())
+  return out.slice(1, -1)
+}
+
+/**
+ * The top-level field names in the `{ ... }` code spans of a README Input cell (`{ id, tools: [{ tool }], confirmId? }` → id, tools,
+ * confirmId). A note in parentheses after a shape is skipped: it may quote a result (`returns { needsConfirmation, ... }`), not an input.
+ */
+export function inputCellKeys(cell: string): string[] {
+  return [...new Set(inputCellFields(cell).map((f) => f.name))]
+}
+
+/**
+ * Every top-level field of every `{ ... }` shape in a README Input cell, in order, with whether that shape marks it optional
+ * (`name?`). A field in two shapes (version 1 and version 2) appears once for each.
+ */
+export function inputCellFields(cell: string): { name: string; optional: boolean }[] {
+  let shapes = ''
+  let code = false
+  let parens = 0
+  for (const c of cell) {
+    if (c === '`') code = !code
+    else if (!code && c === '(') parens++
+    else if (!code && c === ')' && parens > 0) {
+      parens--
+      continue
+    }
+    if (parens === 0) shapes += c
+  }
+  const fields: { name: string; optional: boolean }[] = []
+  for (const m of shapes.matchAll(/`(\{[^`]*\})`/g)) {
+    const span = m[1]
+    let depth = 0
+    let expectKey = false
+    for (let i = 0; i < span.length; i++) {
+      const c = span[i]
+      if (c === '{' || c === '[') {
+        depth++
+        if (depth === 1) expectKey = true
+        continue
+      }
+      if (c === '}' || c === ']') {
+        depth--
+        continue
+      }
+      if (depth === 1 && c === ',') {
+        expectKey = true
+        continue
+      }
+      if (depth === 1 && expectKey && /[A-Za-z]/.test(c)) {
+        const id = /^[A-Za-z][A-Za-z0-9_]*/.exec(span.slice(i))![0]
+        fields.push({ name: id, optional: span[i + id.length] === '?' })
+        i += id.length - 1
+        expectKey = false
+      }
+    }
+  }
+  return fields
+}
+
+/** Each row of the README's tool table: the tool name and its cells (Tool, Does, Input, Output). */
+export function readmeToolRows(readme: string): { name: string; cells: string[] }[] {
+  const start = readme.indexOf('\n## Tools')
+  if (start === -1) return []
+  const rest = readme.slice(start + 1)
+  const end = rest.indexOf('\n## ', 3)
+  const section = end === -1 ? rest : rest.slice(0, end)
+  const rows: { name: string; cells: string[] }[] = []
+  for (const line of section.split(/\r?\n/)) {
+    const m = /^\|\s*`([a-z][a-z0-9_]*)`\s*\|/.exec(line)
+    if (m) rows.push({ name: m[1], cells: tableCells(line) })
+  }
+  return rows
+}
